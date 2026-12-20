@@ -19,9 +19,25 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/saadkamal/opensky.git
-          git fetch upstream
-          branch=$(git remote show upstream | sed -n 's/.*HEAD branch: //p')
-          echo "Upstream default branch: $branch"
-          git merge --no-edit -X theirs "upstream/$branch"
-          git push
+          git remote add upstream https://github.com/saadkamal/opensky.git || git remote set-url upstream https://github.com/saadkamal/opensky.git
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date."
+            exit 0
+          fi
+          git merge --no-commit --no-ff upstream/main || true
+          rm -rf .github/workflows
+          git checkout HEAD -- .github/workflows
+          git add -A
+          if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+            echo "Merge conflicts outside .github/workflows:"
+            git diff --name-only --diff-filter=U
+            exit 1
+          fi
+          if git diff --cached --quiet; then
+            echo "Only workflow files changed upstream; nothing to sync."
+            git reset --hard HEAD
+            exit 0
+          fi
+          git commit -m "Sync upstream (excluding workflow files)"
+          git push origin main
