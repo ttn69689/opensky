@@ -2,7 +2,7 @@
 const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 const { verifySources } = require("./verify-sources");
-const { files: speechFiles } = require("../app/whisper");
+const { verifyPrograms } = require("./verify-programs");
 module.exports = async ({
   appOutDir,
   electronPlatformName,
@@ -40,6 +40,12 @@ module.exports = async ({
   );
   if (buildTool)
     throw Error("Unexpected build dependency in app: " + buildTool);
+  if (
+    electronPlatformName === "darwin" &&
+    (!entries.includes("/assets/icon.png") ||
+      !existsSync(join(root, "icon.icns")))
+  )
+    throw Error("The Mac app needs the Dock and Finder icons.");
   for (const file of [
     "/app/bar-bounds.js",
     "/app/gateway-url.js",
@@ -48,6 +54,13 @@ module.exports = async ({
     "/app/controls/review-preload.js",
     "/app/controls/review.html",
     "/app/controls/review.css",
+    "/app/setup.html",
+    "/app/setup-preload.js",
+    "/app/helper.html",
+    "/app/coach.html",
+    "/app/menu.html",
+    "/app/menu-preload.js",
+    "/app/tokens.css",
     "/app/controls/mac.js",
     "/app/controls/linux.js",
     "/app/controls/windows.js",
@@ -67,14 +80,7 @@ module.exports = async ({
     return;
   }
   // Voice must work on a computer with nothing else installed.
-  for (const file of speechFiles(electronPlatformName)) {
-    if (!existsSync(join(root, "whisper", file)))
-      throw Error(
-        "Missing speech component " +
-          file +
-          ". Run npm run whisper on the target platform before packaging.",
-      );
-  }
+  verifyPrograms(root, electronPlatformName);
   const name = "koffi-" + electronPlatformName + "-" + cpu;
   if (
     !existsSync(

@@ -1,7 +1,7 @@
 {
   "name": "opensky",
   "productName": "Opensky",
-  "version": "0.8.0",
+  "version": "0.9.5",
   "private": true,
   "description": "Control your desktop by voice or text",
   "author": "Saad Kamal and Opensky contributors",
@@ -10,10 +10,12 @@
     "start": "node scripts/start.js",
     "cli": "node bin/opensky-cli.js",
     "test": "node --test",
-    "pack": "node scripts/whisper.js && electron-builder --dir",
-    "dist": "node scripts/whisper.js && electron-builder",
+    "pack": "npm run servers && electron-builder --dir --config.appId=app.opensky.desktop.dev --config.mac.extendInfo.CFBundleDisplayName=\"Opensky Dev\"",
+    "dist": "npm run servers && electron-builder",
+    "servers": "node scripts/whisper.js && node scripts/llama.js",
     "whisper": "node scripts/whisper.js",
     "test:whisper": "node scripts/check-whisper.js",
+    "test:llama": "node scripts/check-llama.js",
     "smoke": "node scripts/start.js scripts/smoke.js",
     "check": "prettier --check app scripts test design/*.html design/*.json package.json && node --test",
     "design": "node scripts/design.js",
@@ -28,7 +30,7 @@
     "results": "node scripts/results.js",
     "post": "node scripts/post.js",
     "verify:mac": "bash scripts/verify-mac.sh",
-    "assets": "node scripts/assets.js",
+    "assets": "node scripts/assets.js && node scripts/start.js scripts/covers.js",
     "demo-previews": "node scripts/start.js scripts/demo-previews.js",
     "screenshots": "node scripts/start.js scripts/screenshots.js",
     "costs": "node scripts/costs.js"
@@ -54,8 +56,17 @@
           "from": "vendor/whisper/mac-${arch}",
           "to": "whisper",
           "filter": [
-            "**/*",
-            "!.build"
+            "whisper-server",
+            "ggml-base-q5_1.bin",
+            "LICENSE"
+          ]
+        },
+        {
+          "from": "vendor/llama/mac-${arch}",
+          "to": "llama",
+          "filter": [
+            "llama-server",
+            "LICENSE"
           ]
         }
       ],
@@ -86,8 +97,18 @@
           "from": "vendor/whisper/win-${arch}",
           "to": "whisper",
           "filter": [
-            "**/*",
-            "!.build"
+            "whisper-server.exe",
+            "whisper-server-compat.exe",
+            "ggml-base-q5_1.bin",
+            "LICENSE"
+          ]
+        },
+        {
+          "from": "vendor/llama/win-${arch}",
+          "to": "llama",
+          "filter": [
+            "llama-server.exe",
+            "LICENSE"
           ]
         }
       ],

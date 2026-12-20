@@ -2,11 +2,25 @@
 
 **First, make everyday commands dependable.** You should be able to install Opensky, open an app, scroll a page, type in the intended window and stop the moment you take over. A missed command is frustrating. A command that reaches the wrong window can do harm. We fix that risk first.
 
+Until 31 December 2026, we’re focusing on fixing bugs instead of adding new features. [Here’s why, and how you can help](ANNOUNCEMENT.md).
+
 The [latest release](https://github.com/saadkamal/opensky/releases/latest) tells you what you can download. A change merged into `main` can still be waiting for a release. Follow [#144](https://github.com/saadkamal/opensky/issues/144) for progress and to discuss priorities.
 
-## Now · 0.8.0 and reliability
+## Now · 0.9.5 and reliability
 
-[Opensky 0.8.0](https://github.com/saadkamal/opensky/releases/tag/v0.8.0) is available for macOS, Windows and Linux. It includes the [Windows signing changes](https://github.com/saadkamal/opensky/pull/123). Both signed packages launched on Windows Server. We still need a Windows 11 result with Smart App Control enabled. The issues below track what we’re checking next.
+[Opensky 0.9.5](https://github.com/saadkamal/opensky/releases/tag/v0.9.5) gives you more time to finish speaking and keeps Stop within reach while Opensky turns speech into text. You can skip practice with the keyboard and cancel or resume a local model download.
+
+[Opensky 0.9.4](https://github.com/saadkamal/opensky/releases/tag/v0.9.4) restores the Mac Dock icon and lets you choose a display on Mac and Windows. You can keep typing in one app while Opensky checks a visible button in another. This release also fixes interruptions, setup and update checks.
+
+[Opensky 0.9.3](https://github.com/saadkamal/opensky/releases/tag/v0.9.3) repairs ChatGPT setup, catches refused keys, and fixes missed shortcuts and stuck update checks. It also addresses false pauses on Windows and the sharing check on GNOME.
+
+[Opensky 0.9.2](https://github.com/saadkamal/opensky/releases/tag/v0.9.2) pauses by mistake far less often, mostly on Windows, and keeps typing out of the wrong window.
+
+[Opensky 0.9.1](https://github.com/saadkamal/opensky/releases/tag/v0.9.1) has its own pointer on Mac and Windows, so you can keep using your mouse. It asks less often and keeps itself up to date.
+
+[Opensky 0.9.0](https://github.com/saadkamal/opensky/releases/tag/v0.9.0) has a new look and a new setup on macOS, Windows and Linux. On Mac and Windows you can speak right after installing it, and you can keep the AI on your own computer. Opensky walks you through each permission and asks for approval when a mistake would cost something. See [every screen](design/SCREENS.md), [each step](design/FLOWS.md) and [the rules behind them](DESIGN.md).
+
+We still need a Windows 11 result with Smart App Control enabled. The issues below track what we’re checking next.
 
 | Priority | What a good result looks like |
 | --- | --- |
@@ -17,17 +31,14 @@ The [latest release](https://github.com/saadkamal/opensky/releases/latest) tells
 
 ## Next · Close the gaps
 
-- **App launching.** Check Chrome on both system and per-user Windows installs, including the missing-app case in [#28](https://github.com/saadkamal/opensky/issues/28). Coordinate with the existing contributor before writing code.
+- **App launching.** Confirm that [opening Chrome](https://github.com/saadkamal/opensky/issues/28) works on both system and per-user Windows installs with Chrome off PATH. Check the missing-app message too.
 - **Linux.** Verify that sharing ends on Stop on [GNOME Wayland](https://github.com/saadkamal/opensky/issues/55). Check the [four experimental commands](docs/linux.md#niri-and-sway) on one display on [niri or Sway](https://github.com/saadkamal/opensky/issues/85).
 - **Regression tests.** In [#149](https://github.com/saadkamal/opensky/issues/149), show that replaying a workflow after a manual page change cannot click Next twice. In [#45](https://github.com/saadkamal/opensky/issues/45), start with a simulated desktop that changes focus during approval.
 
 ## In progress · A simpler Opensky
 
-We’re rebuilding how Opensky looks and how you set it up, on macOS and Windows first and then Linux. You’ll be able to speak right after installing it, with no separate voice setup. Opensky will suggest an AI, walk you through each permission and ask for approval only when a mistake would cost something.
-
-<a href="design/SCREENS.md"><img src="design/screens/ai.jpg" width="400" alt="Design for choosing an AI, with ChatGPT suggested and three alternatives"></a> <a href="design/SCREENS.md"><img src="design/screens/bar-reply.jpg" width="400" alt="Design for the new bar, answering a question about a budget spreadsheet"></a>
-
-These are designs. They aren’t in a release yet. See [every screen](design/SCREENS.md), [each step](design/FLOWS.md) and [the rules behind them](DESIGN.md), including [what’s built so far](DESIGN.md#whats-built).
+- **Linux.** Include speech in the download, as on Mac and Windows. Today it needs [Whisper set up separately](docs/local.md#add-voice-with-whisper).
+- **What’s left of the new design.** [What’s built so far](DESIGN.md#whats-built) lists the parts still to come.
 
 ## Later · Larger changes
 

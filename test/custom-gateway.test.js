@@ -65,10 +65,10 @@ test("custom API roots accept HTTPS and loopback HTTP, never URL credentials or 
     root + "/chat/completions/chat/completions",
     "http://localhost.example.com",
     "http://127.0.0.1.example.org",
-    "http://192.168.0.9:8000",
+    "http://203.0.113.9:8000",
     "http://[::]",
   ])
-    assert.throws(() => save({}, { baseUrl }), /base URL|HTTPS/);
+    assert.throws(() => save({}, { baseUrl }), /base URL|https/);
   assert.throws(() => save({}, { model: "  " }), /model/);
 });
 

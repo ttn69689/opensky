@@ -76,6 +76,7 @@ class ChatCompletions {
     );
   }
   audio(data) {
+    if (this.closed) return;
     this.speech.push(data);
   }
   async ask(text, audio, pending) {
@@ -164,24 +165,7 @@ class ChatCompletions {
             "Content-Type": "application/json",
             ...this.constructor.headers,
           },
-          body: JSON.stringify({
-            model: this.model,
-            ...(this.constructor.stream ? { stream: true } : {}),
-            messages,
-            tools: dialogue
-              ? undefined
-              : [
-                  {
-                    type: "function",
-                    function: {
-                      name: tool.name,
-                      description: tool.description,
-                      parameters: tool.parameters,
-                    },
-                  },
-                ],
-            ...this.options?.(),
-          }),
+          body: JSON.stringify(this.payload(messages, dialogue)),
         }).catch((e) => {
           throw Error(this.failure(e));
         });
@@ -194,7 +178,7 @@ class ChatCompletions {
             }[res.status] ||
               label + " returned " + res.status + ". Check model availability.",
           );
-        const message = await readMessage(
+        const message = await this.read(
           res,
           requestSignal,
           (partial) => {
@@ -256,6 +240,22 @@ class ChatCompletions {
           : e.message,
       );
     }
+  }
+  // Services with another request format replace these two.
+  payload(messages, dialogue) {
+    const { name, description, parameters } = tool;
+    return {
+      model: this.model,
+      ...(this.constructor.stream ? { stream: true } : {}),
+      messages,
+      tools: dialogue
+        ? undefined
+        : [{ type: "function", function: { name, description, parameters } }],
+      ...this.options?.(),
+    };
+  }
+  read(...args) {
+    return readMessage(...args);
   }
   failure(error) {
     const text = requestFailure(error);

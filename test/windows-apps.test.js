@@ -73,6 +73,56 @@ function launch(file, args = []) {
     return child;
   };
 }
+
+test("Chrome remains a single known app on every desktop", () => {
+  const names =
+    tool.parameters.properties.steps.items.properties.text.description
+      .split(": ")[1]
+      .split(", ");
+  assert.equal(names.filter((name) => name === "chrome").length, 1);
+  for (const platform of ["win32", "darwin", "linux"])
+    assert.deepEqual(local("Open Google Chrome", "en", platform), {
+      action: "open",
+      text: "chrome",
+    });
+});
+
+for (const key of [
+  "ProgramFiles",
+  "ProgramW6432",
+  "ProgramFiles(x86)",
+  "LOCALAPPDATA",
+]) {
+  test("find Chrome outside PATH via " + key, async () => {
+    const root = key === "LOCALAPPDATA" ? "D:\\Profile" : "C:\\Program Files";
+    const file = root + "\\Google\\Chrome\\Application\\chrome.exe";
+    await openWindowsApp("chrome", {
+      env: { [key]: root, PATH: "D:\\Tools" },
+      exists: (candidate) => candidate === file,
+      run: launch(file),
+    });
+  });
+}
+
+test("a missing Chrome install never launches a namesake from PATH", async () => {
+  await assert.rejects(
+    openWindowsApp("chrome", {
+      env,
+      exists: (candidate) => candidate === env.PATH + "\\chrome.exe",
+      run: assert.fail,
+    }),
+    /Google Chrome was not found/,
+  );
+});
+
+test("a system Chrome install takes precedence over a user copy", async () => {
+  await openWindowsApp("chrome", {
+    env,
+    exists: () => true,
+    run: launch(env.ProgramFiles + "\\Google\\Chrome\\Application\\chrome.exe"),
+  });
+});
+
 test("Edge, Office and VS Code use fixed executable paths with no arguments", async () => {
   for (const [name, file] of [
     [
@@ -142,21 +192,29 @@ test("missing files and invalid install folders never fall back to PATH", async 
 });
 
 test("launch errors omit local paths and never try another program", async () => {
-  let attempts = 0;
-  await assert.rejects(
-    openWindowsApp("vscode", {
-      env,
-      exists: () => true,
-      run(file) {
-        attempts++;
-        const child = new EventEmitter();
-        queueMicrotask(() => child.emit("error", Error("spawn " + file)));
-        return child;
-      },
-    }),
-    { message: "Could not open VS Code." },
-  );
-  assert.equal(attempts, 1);
+  for (const [name, label] of [
+    ["vscode", "VS Code"],
+    ["chrome", "Google Chrome"],
+  ]) {
+    let attempts = 0;
+    await assert.rejects(
+      openWindowsApp(name, {
+        env,
+        exists: (file) =>
+          name === "vscode" || file.startsWith(env.LOCALAPPDATA + "\\"),
+        run(file) {
+          attempts++;
+          const child = new EventEmitter();
+          queueMicrotask(() =>
+            child.emit("error", Error("spawn " + file + " EACCES")),
+          );
+          return child;
+        },
+      }),
+      { message: "Could not open " + label + "." },
+    );
+    assert.equal(attempts, 1);
+  }
 });
 
 test("package lookup errors omit system details", async () => {

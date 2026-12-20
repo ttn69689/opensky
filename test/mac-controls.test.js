@@ -17,7 +17,15 @@ function fixture(t) {
   };
   const app = { pid, AXFrontmost: true, AXHidden: false, AXFocusedWindow: win };
   const desktop = { AXFocusedApplication: app };
-  const state = { trusted: true, app, win, performed: [], reads: [], hits: [] };
+  const state = {
+    trusted: true,
+    app,
+    win,
+    desktop,
+    performed: [],
+    reads: [],
+    hits: [],
+  };
   function add(overrides = {}) {
     const el = {
       pid,
@@ -45,6 +53,8 @@ function fixture(t) {
     return 0;
   }
   const api = {
+    AXUIElementCreateApplication: (owner) =>
+      owner === pid ? retain(app) : null,
     CFGetTypeID: (ref) =>
       Array.isArray(ref) ? "array" : ref.kind ? "value" : typeof ref,
     AXUIElementGetTypeID: () => "object",
@@ -95,6 +105,7 @@ function fixture(t) {
     },
     AXUIElementCopyElementAtPosition(_, x, y, out) {
       state.hits.push([x, y]);
+      if (x === -400 && y === 300) return put(out, state.middle);
       return put(
         out,
         state.overlay ||
@@ -149,6 +160,53 @@ test("macOS returns stable opaque IDs and absolute logical coordinates", (t) => 
   assert.deepEqual(target(ax), first);
   ax.dispose();
   assert.equal(ax.press(first), false);
+});
+
+test("a visible Mac button on another screen stays bound to its window without focus", (t) => {
+  const ax = fixture(t);
+  const at = { x: -400, y: 300 };
+  ax.app.AXFrontmost = false;
+  ax.desktop.AXFocusedApplication = { pid: process.pid + 2 };
+  ax.middle = { pid: ax.app.pid, AXWindow: ax.win };
+  assert.equal(ax.snapshot(), null);
+  const found = ax.snapshot({ at });
+  assert.ok(found);
+  const request = { window: found.window, control: found.controls[0], at };
+  assert.equal(ax.matches(request), true);
+  assert.equal(ax.press({ ...request, at: undefined }), false);
+  for (const [object, key, changed] of [
+    [ax, "middle", { ...ax.middle, AXWindow: { ...ax.win } }],
+    [ax.win, "AXMinimized", true],
+    [ax.app, "AXHidden", true],
+    [ax.app, "AXFrontmost", true],
+    [ax, "overlay", { ...ax.button }],
+    [ax.button, "AXTitle", "Send"],
+  ]) {
+    const old = object[key];
+    object[key] = changed;
+    assert.equal(ax.press(request), false);
+    object[key] = old;
+  }
+  assert.equal(ax.press({ ...request, signal: { aborted: true } }), false);
+  assert.equal(ax.press(request), true);
+  assert.equal(ax.press(request), false);
+  assert.deepEqual(ax.performed, [[ax.button, "AXPress"]]);
+});
+
+test("macOS names the window buttons, which have no title of their own", (t) => {
+  const ax = fixture(t);
+  for (const AXSubrole of [
+    "AXCloseButton",
+    "AXMinimizeButton",
+    "AXZoomButton",
+    "AXFullScreenButton",
+    "AXSortButton",
+  ])
+    ax.add({ AXTitle: undefined, AXSubrole });
+  assert.deepEqual(
+    ax.snapshot().controls.map((c) => c.name),
+    ["Save", "Close", "Minimize", "Zoom", "Full screen"],
+  );
 });
 
 test("macOS omits sensitive labels, fields, hidden and off-window controls", (t) => {
@@ -270,4 +328,74 @@ test("macOS limits traversal and never presses non-buttons", (t) => {
   assert.equal(ax.matches(request), true);
   assert.equal(ax.press(request), false);
   assert.deepEqual(ax.performed, []);
+});
+
+test("macOS says which control gets the keys, without its name or text", (t) => {
+  const ax = fixture(t);
+  const field = ax.add({
+    AXRole: "AXTextField",
+    AXTitle: "private label",
+    AXValue: "private words",
+  });
+  ax.app.AXFocusedUIElement = field;
+  const first = ax.focus();
+  assert.deepEqual(first, {
+    window: first.window,
+    frame: { x: -800, y: 0, width: 800, height: 600 },
+    field: { id: first.field.id, x: -650, y: 75.5, width: 80, height: 30 },
+  });
+  assert.doesNotMatch(JSON.stringify(first), /private/);
+  for (const { keys } of ax.reads)
+    for (const key of ["AXValue", "AXTitle", "AXDescription"])
+      assert(!keys.includes(key));
+  // Looking at the buttons in between changes nothing.
+  ax.snapshot();
+  assert.deepEqual(ax.focus(), first);
+  field.AXPosition.pair[1] += 40;
+  assert.equal(ax.focus().field.id, first.field.id);
+  assert.equal(ax.focus().field.y, 115.5);
+  // Another control, or the same place in another window, gets another ID.
+  ax.app.AXFocusedUIElement = { ...field };
+  const next = ax.focus();
+  assert.equal(next.window, first.window);
+  assert.notEqual(next.field.id, first.field.id);
+  // Going back to the first one is noticed, also after one missing answer.
+  ax.app.AXFocusedUIElement = field;
+  assert.equal(ax.focus().field.id, first.field.id);
+  const { AXSize } = field;
+  delete field.AXSize;
+  assert.equal(ax.focus().field, null);
+  field.AXSize = AXSize;
+  assert.equal(ax.focus().field.id, first.field.id);
+  ax.app.AXFocusedWindow = { ...ax.win };
+  assert.notEqual(ax.focus().window, first.window);
+});
+
+test("macOS never guesses which control gets the keys", (t) => {
+  const ax = fixture(t);
+  for (const el of [
+    undefined,
+    ax.win,
+    ax.app,
+    { ...ax.button, pid: process.pid },
+    { ...ax.button, AXSize: undefined },
+  ]) {
+    ax.app.AXFocusedUIElement = el;
+    const { window, frame, field } = ax.focus();
+    assert(window && frame);
+    assert.equal(field, null);
+  }
+  ax.app.AXFocusedUIElement = ax.button;
+  // The focus moved to another app while it was being read.
+  let n = 0;
+  ax.onFocus = () => {
+    if (++n === 3) ax.app.AXFrontmost = false;
+  };
+  assert.equal(ax.focus(), null);
+  assert.equal(ax.focus(), null);
+  ax.app.AXFrontmost = true;
+  ax.onFocus = null;
+  assert.equal(ax.focus({ signal: { aborted: true } }), null);
+  ax.trusted = false;
+  assert.equal(ax.focus(), null);
 });

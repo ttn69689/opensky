@@ -97,6 +97,11 @@ async function verifyOllama(model, request = fetch, signal) {
 }
 async function ready(name, request = fetch, signal) {
   if (name === "whisper" && packaged) {
+    // Never look for another speech server when this installation is damaged.
+    if (packaged.incomplete)
+      throw new WhisperUnavailable(
+        "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.",
+      );
     const url = await packaged.start().catch(() => {
       throw new WhisperUnavailable(
         "Voice couldn’t start. Try again, or reopen Opensky. You can still type.",

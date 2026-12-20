@@ -4,13 +4,23 @@ const { createInterface } = require("node:readline");
 const { homedir, tmpdir } = require("node:os");
 const { join, dirname, delimiter } = require("node:path");
 const { existsSync, realpathSync } = require("node:fs");
-const { tool, validate, maxSteps, LocalCommands } = require("./commands");
+const {
+  tool,
+  validate,
+  maxSteps,
+  navigation,
+  LocalCommands,
+} = require("./commands");
+const { complete } = require("./complete");
 const { ready, transcribe } = require("./local-services");
 const { instructions } = require("./realtime");
 const { Speech, noTranscript } = require("./speech");
 const { takeProviderEnvironment } = require("./providers");
+const { connectorPath } = require("./connector");
 
 function command() {
+  const own = connectorPath();
+  if (own && existsSync(own)) return [own, []];
   const win = process.platform === "win32";
   const home = homedir();
   const folders = [
@@ -37,7 +47,7 @@ function command() {
     if (win && existsSync(js)) return ["node.exe", [js]];
   }
   throw Error(
-    "Install Codex CLI, then reopen Settings and sign in with ChatGPT.",
+    "Sign in with ChatGPT in Settings first. Opensky adds the Codex CLI for you.",
   );
 }
 
@@ -96,7 +106,12 @@ class Server {
           });
           return;
         }
-        this.onEvent?.(msg);
+        // readline can deliver several lines before an await resumes. Let
+        // the preceding turn/start response bind its ID before dispatching
+        // the next line. receive still checks the live turn and thread.
+        queueMicrotask(() => {
+          if (!this.closed) this.onEvent?.(msg);
+        });
       } else this.pending.get(msg.id)?.(msg);
     });
   }
@@ -150,18 +165,6 @@ class Server {
   }
 }
 
-// Only exact, single navigation commands can bypass a ChatGPT turn.
-function navigation(step) {
-  return (
-    step?.action === "scroll" ||
-    step?.action === "open" ||
-    (step?.action === "press" &&
-      /^(?:primary\+[0-9tfl=-]|ctrl\+(?:shift\+)?tab|pageup|pagedown|left|right|up|down)$/.test(
-        step.text,
-      ))
-  );
-}
-
 // Remember only the last inline screenshot sent in this turn. A remote URL
 // could return different pixels on every request.
 function frameHash(url) {
@@ -208,6 +211,15 @@ class Subscription {
         (audio, signal) =>
           transcribe(audio, this.request, signal, this.language, this.tr),
         this.partial && ((text) => this.partial(text)),
+        (text) => {
+          // A screenshot may still have a qualifier. Only navigation and
+          // numbered controls can skip the longer pause.
+          const step = this.shortcuts.peek(text, this.language);
+          return (
+            (!step || navigation(step)) &&
+            complete(text, this.shortcuts, this.language)
+          );
+        },
       );
     }
     this.ready = this.start();
@@ -226,7 +238,8 @@ class Subscription {
     this.hasAudio = model.audio;
     // Recheck the live account catalog before requesting higher usage.
     this.tier = model.tiers.find((t) => t.id === this.speed)?.id;
-    if (this.tier) this.speech.pauseBlocks = 13;
+    // Fast can shorten a direct clip, but still allow a pause for thought.
+    if (this.tier && !this.localVoice) this.speech.pauseBlocks = 45;
     this.selected?.(model.id);
     const { thread } = await this.server.request("thread/start", {
       model: model.id,
@@ -256,7 +269,7 @@ class Subscription {
     if (this.localVoice) return ready("whisper", this.request);
     if (!this.hasAudio)
       throw Error(
-        "This ChatGPT model needs local Whisper for voice. Enable it in Connection or use system dictation.",
+        "This ChatGPT model can’t hear you. Open Settings → Voice and turn speech into text on this computer.",
       );
   }
   audio(bytes) {
@@ -299,7 +312,9 @@ class Subscription {
         if (!this.closed && g === this.generation) this.done(result);
         return;
       }
-      if (navigation(step)) {
+      // Only an exact built-in screenshot command matches here. Keep both the
+      // transcript and the image local, with the usual clipboard review.
+      if (navigation(step) || step?.action === "copy_region") {
         const result = await this.act(validate([step]), true);
         if (this.closed || g !== this.generation) return;
         this.shortcuts.completed(step);
@@ -477,4 +492,4 @@ class Subscription {
     }
   }
 }
-module.exports = { Subscription, Server };
+module.exports = { Subscription, Server, command };

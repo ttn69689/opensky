@@ -52,7 +52,7 @@ Opensky’s home. Everything in daily use grows out of it and returns to it.
 
 **Accessibility.** The field is labelled “Ask Opensky”. State changes go to one polite live region.
 
-**In the app.** `app/bar.html`, `app/bar.js`, `app/bar-bounds.js` (today 360 by 62). Resize the window before growing and after shrinking, so nothing is cut off during the animation. Transparent areas must let clicks through.
+**In the app.** `app/bar.html`, `app/bar.js`, `app/bar-bounds.js`. Resize the window before growing and after shrinking, so nothing is cut off during the animation. Transparent areas must let clicks through.
 
 ## Sheet
 
@@ -95,11 +95,11 @@ A sheet that asks one question.
 
 **Accessibility.** `alertdialog`, labelled by the question and described by the details.
 
-**In the app.** `app/controls/review.html` and `review.js`. It’s a separate window today and must stay separate from the AI’s reach when it moves into the sheet.
+**In the app.** `app/controls/review.html`, `review.js` and `question.js`. It’s a separate window that covers the bar, so nothing in the bar can answer. It never takes the keyboard from the app you’re using. Running a command and clicking something Opensky can’t read need a hand too, like paying and deleting.
 
 ## Notice
 
-`note()` in the script · see `off-offline`, `update-ready`
+`note()` in the script · see `off-offline`, `update-daily`, `update-ready`
 
 The same sheet with a heading, one or two sentences and two buttons. For anything that went wrong or needs a decision that isn’t an approval. Left is the quiet choice, right is the way forward. No icon and no red.
 
@@ -113,7 +113,7 @@ The same sheet with a heading, one or two sentences and two buttons. For anythin
 
 `.ph2` is its header · see `settings-ai`, `settings-voice`
 
-A sheet whose first row is a 30 back button and a `heading` title. The main page keeps the bar instead. Pages never nest more than three deep. Each is made of rows, choice lists and at most one pair of buttons.
+A sheet whose first row is a 30 back button, a `heading` title and a 30 close button. The main page keeps the bar instead, and its settings button becomes the close button. A click anywhere else closes Settings too, in the bar or in another app. It stays open while that would lose something: unsaved instructions, a shortcut being recorded, or a permission someone is turning on in the system’s settings. Pages never nest more than three deep. Each is made of rows, choice lists and at most one pair of buttons.
 
 ## Menu
 
@@ -131,7 +131,7 @@ Order: the fix if something is off, Stop if busy, then Ask Opensky, Start listen
 
 **Behavior.** Opens next to its icon and stays 10 inside the screen. Closes on a click elsewhere, Escape or a choice. Up, Down, Home, End and the first letter move through it.
 
-**In the app.** `tray` in `app/main.js` uses a system menu today. This one needs a small window that closes on blur. The Dock menu (`app.dock.setMenu`) and Linux tray are drawn by the system with the same items. Keep a system menu as the fallback if the window can’t open.
+**In the app.** `app/presence.js` decides the items. `app/menu.html` and `menu.js` draw them in a small window that closes on blur. The system draws the Dock menu and the Linux tray menu from the same items.
 
 ## Setup window
 
@@ -146,7 +146,7 @@ Order: the fix if something is off, Stop if busy, then Ask Opensky, Start listen
 
 One thing to read, one thing to do. Content arrives in `arrive`, heading first. The window steps aside for practice and for System Settings, then returns.
 
-**In the app.** New file. Today’s setup lives inside the bar (`app/setup.js`, `app/setup-guide.js`).
+**In the app.** `app/setup.html`, `app/setup.js` and `app/setup.css` draw it. `app/setup-window.js` owns the windows and listens only to them.
 
 ## Sky
 
@@ -200,9 +200,9 @@ Light keys with a side you can see. Labels match the keyboard: “control” and
 
 Floats below System Settings. Left: a 74 tile to drag. Right: the instruction, what it turns on, **Not now** and two dots for the two permissions. A faint copy of the tile flies toward the list every 2.8 seconds until it’s dragged.
 
-**Behavior.** Opensky checks the permission twice a second and moves on by itself. It follows the System Settings window, and hides if that window closes. Return on the tile shows Opensky in Finder as another way to add it.
+**Behavior.** Opensky checks the permission twice a second and moves on by itself. It should follow the System Settings window, and hide if that window closes. Return on the tile shows Opensky in Finder as another way to add it.
 
-**In the app.** Not proven yet. The tile needs `webContents.startDrag({ file: <path to Opensky.app>, icon })`. If macOS doesn’t accept it, fall back to “press +, then choose Opensky”.
+**In the app.** `app/helper.html` and `drag` in `app/setup-window.js`, with `webContents.startDrag`. It stays at the bottom of the screen for now. A development copy shows up in the list as Electron, so test this with a packaged app.
 
 ## Practice coach
 
@@ -295,9 +295,15 @@ They appear in 500 ms, take no clicks and are left out of Opensky’s own screen
 
 ## Cursor
 
-`#cur` · see `practice-1`
+`#cur` · see `practice-1`, `bar-pointer`
 
-The logo’s peak as a pointer, 34 across. It shows where Opensky is about to click, gets there before the click, and dips as it presses. It’s separate from the person’s own pointer, and disappears as soon as they move the mouse.
+The logo’s peak as a pointer, 34 across. Blue and slightly see-through with a glow, so nobody mistakes it for their own. It shows where Opensky is about to act, glides there before the click, and dips as it presses.
+
+People keep their own pointer and can use it while Opensky works. Moving the mouse never stops anything. The pointer stays between steps and leaves just after the last one. It’s left out of screenshots. With Reduce Motion it appears in place.
+
+A Mac and Windows have one real pointer. When a button can’t be pressed directly, Opensky borrows it for a moment, clicks, and puts it back. On Linux it still drives the real one, so there’s no second pointer and moving the mouse pauses.
+
+**In the app.** `app/pointer.js`, `app/overlay.js`, `app/label.css`.
 
 ## Highlight ring
 

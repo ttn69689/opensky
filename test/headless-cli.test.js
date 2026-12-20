@@ -67,10 +67,10 @@ test("a provider comes from the environment in table order", () => {
   const router = selectProvider({}, both);
   assert.equal(router.id, "openrouter");
   assert.equal(router.key, "sk-or-a");
-  assert.equal(router.model, "google/gemini-4-neon");
+  assert.equal(router.model, "openai/gpt-6.1-terra");
   const vercel = selectProvider({}, { AI_GATEWAY_API_KEY: "vck_b" });
   assert.equal(vercel.id, "vercel");
-  assert.equal(vercel.model, "google/gemini-4-neon-fast");
+  assert.equal(vercel.model, "openai/gpt-6.1-terra");
   assert.equal(
     selectProvider({ provider: "vercel", model: "x/y" }, both).model,
     "x/y",
