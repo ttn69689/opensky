@@ -4,14 +4,18 @@ const { readFileSync } = require("node:fs");
 const { createRequire } = require("node:module");
 const { compileFunction } = require("node:vm");
 const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
 const guard = require("../app/input-guard");
+const { Access } = require("../app/controls/platform");
+const { createKeys } = require("../app/controls/windows");
 const visibility = require("../app/visibility");
 const { Subscription } = require("../app/codex");
+const { windowsApps, openWindowsApp } = require("../app/windows-apps");
 
 // Run the real request, review and input code on a simulated Windows desktop.
 // Time only passes while Opensky waits, so every race here happens every time.
 const [ENTER, SHIFT, CTRL, A, N] = [13, 16, 17, 65, 78];
-function desktop(t, { locale = "en", gap = 8 } = {}) {
+function desktop(t, { locale = "en", gap = 8, access } = {}) {
   const state = {
     now: 0,
     gap, // How long Windows names no window while another one takes over.
@@ -90,6 +94,8 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
       state.sent.push([state.front, text]);
       state.onType?.(text);
     },
+    cursorPixels: () => state.at ?? { x: 500, y: 500 },
+    monitorPixels: (estimate) => state.pixels ?? estimate,
     move() {},
     click: () => {
       state.sent.push(["click"]);
@@ -109,7 +115,17 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
     showInactive() {},
     webContents: {
       send(_, name, data) {
-        if (name === "end") state.ended.push({ ...data.notice, ...data });
+        if (name === "end") {
+          state.ended.push({ ...data.notice, ...data });
+          state.onEnd?.();
+        }
+        if (name === "media" && state.picture)
+          ipcMain.emit(
+            "result",
+            { sender: bar.webContents },
+            data.id,
+            state.picture(data),
+          );
       },
     },
   };
@@ -122,7 +138,12 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
   const mocks = {
     electron: {
       app: { requestSingleInstanceLock: () => false, quit() {}, on() {} },
-      shell: { openExternal: async (url) => state.opened.push(url) },
+      shell: {
+        async openExternal(url) {
+          state.opened.push(url);
+          await state.onOpen?.();
+        },
+      },
       ipcMain,
       globalShortcut: {
         register() {},
@@ -130,17 +151,27 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
         isRegistered: () => false,
       },
       screen: {
-        getPrimaryDisplay: () => ({ id: 1, bounds }),
+        getPrimaryDisplay: () => state.display ?? { id: 1, bounds },
         getAllDisplays: () => state.displays ?? [{ id: 1, bounds }],
-        getCursorScreenPoint: () => ({ x: 500, y: 500 }),
-        dipToScreenPoint: (point) => point,
-        dipToScreenRect: (_, rect) => rect,
+        getCursorScreenPoint: () => state.cursor ?? { x: 500, y: 500 },
+        screenToDipPoint: (p) => ({
+          x: Math.round(p.x / (state.display?.scaleFactor || 1)),
+          y: Math.round(p.y / (state.display?.scaleFactor || 1)),
+        }),
+        dipToScreenPoint: (point) => ({
+          x: Math.round(point.x * (state.display?.scaleFactor || 1)),
+          y: Math.round(point.y * (state.display?.scaleFactor || 1)),
+        }),
+        dipToScreenRect: (_, rect) =>
+          state.toPixels?.(rect) ??
+          (state.display ? { ...rect, width: 2561, height: 1440 } : rect),
       },
     },
     // Nothing really opens.
     "node:child_process": {
       ...require("node:child_process"),
-      spawn() {
+      spawn(file) {
+        state.opened.push(file);
         const child = new EventEmitter();
         child.unref = () => {};
         queueMicrotask(() => child.emit("spawn"));
@@ -148,6 +179,20 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
       },
     },
     "./native": driver,
+    "./setup-window": {},
+    "./presence": {},
+    "./windows-apps": {
+      windowsApps,
+      // Exercise the installed-app launcher without touching the real disk.
+      openWindowsApp: (name) =>
+        openWindowsApp(name, {
+          env: { LOCALAPPDATA: "D:\\Profile" },
+          exists: (file) =>
+            file === "D:\\Profile\\Google\\Chrome\\Application\\chrome.exe",
+          installed: () => false,
+          run: mocks["node:child_process"].spawn,
+        }),
+    },
     "./visibility": {
       ...visibility,
       letGo: (...args) => visibility.letGo(...args, "win32"),
@@ -161,10 +206,11 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
       },
     },
     "./controls/platform": {
-      platformAccess: () => ({
-        close() {},
-        run: async (op, args) => state[op]?.(args) ?? null,
-      }),
+      platformAccess: () =>
+        access ?? {
+          close: (options) => state.onClose?.(options),
+          run: async (op, args) => state[op]?.(args) ?? null,
+        },
     },
     "./controls/front": {
       ...require("../app/controls/front"),
@@ -176,6 +222,7 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
     },
     "./controls/review": {
       reviewing: () => false,
+      reviewCount: () => 0,
       patchMatches: (a, b) => a === b,
       async approve(proposal, __, { onShortcut }) {
         state.proposal = proposal;
@@ -198,13 +245,24 @@ function desktop(t, { locale = "en", gap = 8 } = {}) {
       visibility = { park: () => false, restore() {} };
       overlay = { isDestroyed: () => false, isVisible: () => true, hide() {},
         setBounds() {}, showInactive() {}, setContentProtection() {},
-        webContents: { send: (_, mark) => mark && state.marks.push(mark.text) } };
+        webContents: { send: (_, mark, pixel) => {
+          if (!mark) return;
+          state.marks.push(mark.text);
+          state.onMark?.(mark,pixel);
+        } } };
       guard.read = async () => String(state.frame);
       guard.delay = delay;
       live = { rate: 16000, interrupt: cancel, close() {},
         async ask(text) { state.question = text; arm(); } };
       return {
         run, act, stop, arm, finish, rested, choose,
+        selectScreen(id) {
+          settings = () => ({ screens: workScreen.options() });
+          return change("workScreen", id);
+        },
+        command: text => ipcMain.listeners("command")[0]({ sender: bar.webContents }, text),
+        carry: () => ipcMain.listeners("next")[0]({ sender: bar.webContents }, "carry"),
+        point: (text) => guard.point(text),
         workOn(id) {
           workScreen.choose(id);
           guard.access.focus = async () => state.focused?.();
@@ -364,6 +422,96 @@ test("a bar that Windows won’t let go of still hands over", async (t) => {
   assert.deepEqual(desk.sent, [["editor", "primary+="]]);
 });
 
+// Windows accepted SetForegroundWindow, but Electron can take a little
+// longer to report the bar losing focus, even after hide/showInactive.
+function slowBlur(t, until) {
+  const desk = desktop(t);
+  const focused = desk.bar.isFocused;
+  desk.bar.isFocused = () => desk.now < until || focused();
+  return desk;
+}
+
+test("a slow bar blur does not cancel an untouched Windows description request", async (t) => {
+  const text = "Describe this window. Do not click or type.";
+  for (const [until, hold] of [
+    [20, 90],
+    [80, 20],
+    [80, 0],
+  ]) {
+    const desk = slowBlur(t, until);
+    if (hold) await submit(desk, text, { hold });
+    else await desk.api.run(text);
+    assert.equal(desk.question, text);
+    assert.ok(desk.now >= until);
+    assert.equal(desk.front, "editor");
+    await desk.tick();
+    assert.deepEqual(desk.ended, []);
+    assert.deepEqual(desk.sent, []);
+  }
+});
+
+test("a slow bar blur never excuses new input, refocus, Stop or a different window", async (t) => {
+  for (const interrupt of [
+    (d) => d.down.add(A),
+    (d) => d.down.add(1),
+    (d) => d.api.stop(),
+    (d) => d.api.barFocused(),
+    (d) => d.switchTo("chat"),
+  ]) {
+    const desk = slowBlur(t, 80);
+    desk.later(15, () => interrupt(desk));
+    await submit(desk, "Describe this window.", { hold: 20 });
+    assert.equal(desk.question, undefined);
+    assert.deepEqual(desk.sent, []);
+  }
+  const stuck = slowBlur(t, Infinity);
+  await submit(stuck, "Describe this window.");
+  assert.equal(stuck.question, undefined);
+  assert.deepEqual(ends(stuck), ["paused"]);
+  assert.ok(stuck.now <= 1000);
+});
+
+test("a late Windows blur lets voice start and the first spoken request run", async (t) => {
+  const manual = slowBlur(t, 85);
+  assert.ok(await manual.api.listen());
+  assert.ok(manual.now >= 85);
+  assert.deepEqual(manual.ended, []);
+  for (const immediate of [false, true]) {
+    const desk = slowBlur(t, 85);
+    assert.ok(await desk.api.listen(true));
+    desk.api.arm();
+    if (immediate) {
+      await desk.api.act([{ action: "press", text: "primary+=" }], true);
+      assert.deepEqual(desk.sent, [["editor", "primary+="]]);
+    } else {
+      await desk.pass(45);
+      await desk.tick();
+      assert.deepEqual(desk.sent, []);
+    }
+    assert.ok(desk.now >= 85);
+    assert.deepEqual(desk.ended, []);
+  }
+});
+
+test("changing focus or stopping during the first spoken request prevents input", async (t) => {
+  for (const interrupt of [
+    (d) => d.api.stop(),
+    (d) => d.api.barFocused(),
+    (d) => d.switchTo("chat"),
+    () => {},
+  ]) {
+    const desk = slowBlur(t, Infinity);
+    await desk.api.listen(true);
+    desk.later(25, () => interrupt(desk));
+    desk.api.arm();
+    await assert.rejects(
+      desk.api.act([{ action: "press", text: "primary+=" }], true),
+    );
+    assert.deepEqual(desk.sent, []);
+    assert.ok(desk.now <= 500);
+  }
+});
+
 // What really is a takeover, during the moment without a window and after it.
 for (const [name, happen] of Object.entries({
   "another window": (desk) => desk.switchTo("chat"),
@@ -434,6 +582,17 @@ test("the last letter may still be lifting when Enter is pressed", async (t) => 
 const type = { action: "type", text: "hi" };
 const press = { action: "press", text: "enter" };
 const click = { action: "click", x: 500, y: 500 };
+
+test("Windows keeps the keyboard reader warm between requests and releases it on Stop", async (t) => {
+  const desk = working(t);
+  const closes = [];
+  desk.onClose = (options) => closes.push(!!options?.keepWarm);
+  await desk.api.run("label Here");
+  assert.deepEqual(closes, [true, true]);
+  desk.api.stop();
+  assert.equal(closes.at(-1), false);
+});
+
 // A request whose answer arrives long after the bar let go of the keyboard.
 function working(t, options) {
   const desk = desktop(t, options);
@@ -441,6 +600,161 @@ function working(t, options) {
   desk.barFocused = false;
   return desk;
 }
+
+// Use the real Windows reader and its startup handshake with a synthetic
+// desktop. Selecting a screen ends the session and closes the previous reader.
+function extended(t, id = 2) {
+  const children = [];
+  const reader = createKeys(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      exitCode: null,
+      kill() {
+        this.killed = true;
+      },
+    });
+    children.push(child);
+    child.stdin.on("data", (data) => {
+      const { id, self } = JSON.parse(data);
+      setImmediate(() => {
+        if (child.killed) return;
+        if (!self) desk.onStartup?.(child);
+        const focus = self ? desk.focused() : null;
+        child.stdout.write(JSON.stringify({ id, focus }) + "\n");
+      });
+    });
+    return child;
+  });
+  const access = new Access(null, undefined, new Access(reader, 2000));
+  t.after(() => access.close());
+  const desk = desktop(t, { access });
+  desk.children = children;
+  desk.displays = [0, -2048].map((x, index) => ({
+    id: index + 1,
+    scaleFactor: 1.25,
+    bounds: { x, y: 0, width: 2048, height: 1152 },
+  }));
+  desk.display = desk.displays[0];
+  desk.toPixels = ({ x, y, width, height }) => ({
+    x: x * 1.25,
+    y: y * 1.25,
+    width: width * 1.25,
+    height: height * 1.25,
+  });
+  const frame = { x: id === 1 ? 0 : -2560, y: 0, width: 2560, height: 1440 };
+  desk.focused = () => ({ window: "a".repeat(64), frame });
+  access.warm();
+  desk.api.selectScreen(id);
+  assert.equal(children[0].killed, true);
+  return desk;
+}
+
+test("selecting either extended Windows display allows the first local launch at 125%", async (t) => {
+  for (const id of [1, 2]) {
+    const desk = extended(t, id);
+    desk.onStartup = () => {
+      desk.cursor = { x: -1200, y: 400 };
+    };
+    desk.later(200, () => {
+      desk.app = "notepad.exe";
+    });
+    await submit(desk, "open Notepad");
+    assert.deepEqual(desk.ended, [{ kind: "done", text: "Done" }]);
+    assert.deepEqual(desk.opened, ["notepad.exe"]);
+    assert.equal(desk.question, undefined);
+    assert.deepEqual(desk.sent, []);
+    assert.equal(desk.children.length, 2);
+  }
+});
+
+test("Carry on can check focus again after a genuine off-screen pause", async (t) => {
+  const desk = extended(t);
+  const selected = desk.focused;
+  desk.focused = () => ({
+    ...selected(),
+    frame: { ...selected().frame, x: 0 },
+  });
+  await desk.api.command("zoom in");
+  assert.match(desk.ended[0].text, /window on the shared screen/);
+  assert.deepEqual(desk.sent, []);
+  desk.focused = selected;
+  await desk.api.carry();
+  assert.deepEqual(desk.sent, [["editor", "primary+="]]);
+  assert.deepEqual(ends(desk), ["notice", "done"]);
+});
+
+test("Stop, a new display selection or takeover during Windows startup prevents a launch", async (t) => {
+  for (const interrupt of [
+    (d) => d.api.stop(),
+    (d) => d.api.selectScreen(1),
+    (d) => d.api.barFocused(),
+    (d) => (d.front = "chat"),
+    (d) => d.strokes++,
+    (d) => d.clicks++,
+    (d) => d.down.add(A),
+    (d) => d.down.add(1),
+  ]) {
+    const desk = extended(t);
+    let interrupted = false;
+    desk.onStartup = () => {
+      interrupted = true;
+      interrupt(desk);
+    };
+    await submit(desk, "open Notepad");
+    assert(interrupted);
+    assert.deepEqual([...desk.sent, ...desk.opened], []);
+    assert(!ends(desk).includes("done"));
+  }
+});
+
+test("Windows startup cannot substitute for a verified target on the selected screen", async (t) => {
+  for (const fail of ["reader", "unknown", "spanning", "other display"]) {
+    const desk = extended(t);
+    const selected = desk.focused();
+    if (fail === "reader") desk.onStartup = (child) => child.emit("close", 1);
+    else if (fail === "unknown") desk.focused = () => null;
+    else
+      desk.focused = () => ({
+        ...selected,
+        frame: { ...selected.frame, x: fail === "spanning" ? -500 : 0 },
+      });
+    await submit(desk, "open Notepad");
+    assert.match(desk.ended[0].text, /window on the shared screen/);
+    assert.deepEqual([...desk.sent, ...desk.opened], []);
+    assert.equal(desk.children.length, 2);
+  }
+});
+
+test("a late Windows startup reply cannot release a timed-out command", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    assert.equal(ms, 4800);
+    return deadline.signal;
+  });
+  const desk = extended(t);
+  desk.onStartup = () => deadline.abort();
+  desk.focused = () => assert.fail("read focus after the deadline");
+  await submit(desk, "open Notepad");
+  assert.match(desk.ended[0].text, /window on the shared screen/);
+  assert.deepEqual([...desk.sent, ...desk.opened], []);
+  assert.equal(desk.children[1].killed, true);
+});
+
+test("a local click or scroll stays on the selected display while Windows starts the reader", async (t) => {
+  for (const text of ["click", "scroll down"]) {
+    for (const x of [-1, 600]) {
+      const desk = extended(t, 1);
+      desk.driver.scroll = () => desk.sent.push(["scroll"]);
+      desk.onStartup = () => {
+        desk.at = { x, y: 400 };
+      };
+      await submit(desk, text);
+      assert.equal(desk.sent.length, x < 0 ? 0 : 1);
+      assert.deepEqual(ends(desk), x < 0 ? ["notice"] : ["done"]);
+    }
+  }
+});
 
 // A video editor fills the display to the left. Someone is typing in the
 // foreground app on the right. No real pointer, keyboard or display is used.
@@ -604,6 +918,125 @@ test("a brief keystroke between voice checks reserves the keyboard until the nex
   desk.api.arm();
   await desk.api.act([press], true);
   assert.deepEqual(desk.sent, [["notes", "enter"]]);
+});
+
+function scaled(t) {
+  const desk = working(t);
+  desk.display = {
+    id: 1,
+    scaleFactor: 1.5,
+    bounds: { x: 0, y: 0, width: 1707, height: 960 },
+  };
+  desk.pixels = { x: 0, y: 0, width: 2560, height: 1440 };
+  desk.cursor = { x: 1, y: 1 };
+  desk.at = { x: 1, y: 1 };
+  desk.driver.move = (place) => {
+    desk.at = place;
+  };
+  desk.driver.click = (place) => desk.sent.push(place);
+  return desk;
+}
+
+test("at 150% the pointer, label and click use one physical pixel, including the far edge", async (t) => {
+  for (const [x, y, expected] of [
+    [790, 10, { x: 2022, y: 14 }],
+    [1000, 1000, { x: 2559, y: 1439 }],
+  ]) {
+    const desk = scaled(t);
+    const marks = [];
+    desk.onMark = (mark, pixel) => {
+      if (mark.action !== "tap") marks.push([mark.action, pixel]);
+    };
+    await desk.api.act(
+      [
+        { action: "label", text: "Here", x, y },
+        { action: "click", x, y },
+      ],
+      true,
+    );
+    assert.deepEqual(desk.sent, [expected]);
+    assert.deepEqual(desk.at, { x: 1, y: 1 });
+    assert.deepEqual(marks, [
+      ["label", expected],
+      ["pointer", expected],
+    ]);
+  }
+});
+
+test("a model click without coordinates reviews the original physical cursor before any input", async (t) => {
+  for (const action of ["click", "double_click", "right_click"]) {
+    const desk = scaled(t);
+    desk.onAnswer = () => {
+      assert.equal(desk.sent.length, 0);
+      desk.at = { x: 600, y: 450 };
+    };
+    await desk.api.act([{ action }]);
+    const { step, hand } = desk.proposal;
+    assert.equal(hand, true);
+    assert.equal(step.x, 1000 / 2560);
+    assert.equal(step.y, 1000 / 1440);
+    assert.deepEqual(desk.sent, [{ x: 1, y: 1 }]);
+    assert.deepEqual(desk.at, { x: 600, y: 450 });
+  }
+});
+
+test("local scroll shortcuts keep the pointed pane without a focus click", async (t) => {
+  for (const [text, dy] of [
+    ["Scroll down.", 600],
+    ["往上滑", -600],
+    ["往下滑", 600],
+  ]) {
+    const desk = scaled(t);
+    desk.at = { x: 2022, y: 14 };
+    desk.driver.move = () => assert.fail("cursor moved");
+    desk.driver.scroll = (amount) => desk.sent.push(["wheel", amount, desk.at]);
+    await desk.api.run(text);
+    assert.equal(desk.question, undefined);
+    assert.deepEqual(desk.sent, [["wheel", dy, { x: 2022, y: 14 }]]);
+  }
+});
+
+test("a Windows control label points at the same pixel that UI Automation checks", async (t) => {
+  const desk = scaled(t);
+  desk.snapshot = () => ({
+    window: "editor",
+    controls: [
+      {
+        id: "go",
+        role: "button",
+        name: "Go",
+        x: 2015,
+        y: 7,
+        width: 15,
+        height: 15,
+      },
+    ],
+  });
+  desk.matches = () => true;
+  let shown;
+  desk.onMark = (_, pixel) => {
+    shown = pixel;
+  };
+  assert(await desk.api.point("point to the Go button"));
+  assert.deepEqual(shown, { x: 2022, y: 14 });
+});
+
+test("a change in the physical monitor during approval prevents the click", async (t) => {
+  for (const update of [
+    null,
+    { id: 2 },
+    { scaleFactor: 2 },
+    { rotation: 90 },
+  ]) {
+    const desk = scaled(t);
+    desk.onAnswer = () => {
+      if (update) desk.display = { ...desk.display, ...update };
+      else desk.pixels = { ...desk.pixels, width: 2559 };
+    };
+    await assert.rejects(desk.api.act([click]), /Display changed/);
+    assert.deepEqual(desk.sent, []);
+    assert.deepEqual(desk.at, { x: 1, y: 1 });
+  }
 });
 
 test("a foreground click uses the chosen screen, even with a negative origin", async (t) => {
@@ -833,6 +1266,130 @@ test("opening the bar during a wait prevents the next app launch", async (t) => 
   }
 });
 
+test("accepting a local launch does not confirm that the app opened", async (t) => {
+  for (const [text, target] of [
+    ["open browser", "https://www.google.com"],
+    ["open Chrome", "D:\\Profile\\Google\\Chrome\\Application\\chrome.exe"],
+    ["open Notepad", "notepad.exe"],
+  ]) {
+    const desk = desktop(t);
+    desk.later(60, () => {
+      desk.app = "other.exe";
+      desk.switchTo("other");
+    });
+    await desk.api.run(text);
+    await desk.pass(2000);
+    assert.deepEqual(desk.opened, [target]);
+    assert.deepEqual(desk.ended, [{ kind: "note", text: "Did that work?" }]);
+    assert.equal(desk.asked, undefined);
+    assert.equal(desk.question, undefined);
+    assert.deepEqual(desk.sent, []);
+    await desk.api.run("label Hello");
+    assert.deepEqual(ends(desk), ["note", "done"]);
+  }
+});
+
+test("a known app coming forward can confirm a local launch, Stop cannot", async (t) => {
+  for (const stop of [false, true]) {
+    const desk = desktop(t);
+    desk.later(100, () => {
+      if (stop) desk.api.stop();
+      desk.switchTo("browser");
+      desk.app = "CHROME.EXE";
+    });
+    await desk.api.run("open Chrome");
+    await desk.pass(1000);
+    assert.deepEqual(ends(desk), stop ? [] : ["done"]);
+    assert.equal(desk.opened.length, 1);
+    assert.deepEqual(desk.sent, []);
+  }
+});
+
+test("a slow local launch can be confirmed without starting the program twice", async (t) => {
+  const desk = desktop(t);
+  desk.later(760, () => {
+    desk.switchTo("browser");
+    desk.app = "chrome.exe";
+  });
+  await desk.api.run("open Chrome");
+  assert.deepEqual(ends(desk), ["done"]);
+  assert.equal(desk.opened.length, 1);
+  assert.deepEqual(desk.sent, []);
+});
+
+test("an explicit launch error stays an error, with no fallback", async (t) => {
+  const desk = desktop(t);
+  desk.onOpen = () => {
+    throw Error("Could not open browser.");
+  };
+  await desk.api.run("open browser");
+  assert.deepEqual(desk.opened, ["https://www.google.com"]);
+  assert.deepEqual(ends(desk), ["notice"]);
+  assert.deepEqual(desk.sent, []);
+});
+
+test("a browser handoff that finishes after Stop cannot change the next result", async (t) => {
+  const desk = desktop(t);
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  desk.onOpen = () => {
+    started.resolve();
+    return pending.promise;
+  };
+  const previous = desk.api.run("open browser");
+  await started.promise;
+  desk.api.stop();
+  pending.resolve();
+  await previous;
+  assert.deepEqual(desk.ended, []);
+  await desk.api.run("label Hello");
+  assert.deepEqual(ends(desk), ["done"]);
+  assert.deepEqual(desk.opened, ["https://www.google.com"]);
+});
+
+test("a spoken local launch stays local and cannot claim an unverified result", async (t) => {
+  const { desk, client, push } = await spokenRequest(t);
+  client.speech.recognize = async () => "Open the default browser.";
+  client.server =
+    client.complete =
+    desk.picture =
+      () => assert.fail("left the local command");
+  push(10, true);
+  push(70);
+  await new Promise(setImmediate);
+  assert.deepEqual(desk.opened, ["https://www.google.com"]);
+  assert.deepEqual(desk.ended, [{ kind: "note", text: "Did that work?" }]);
+  assert.equal(desk.api.voice, true);
+  desk.api.stop();
+});
+
+test("a spoken launch after selecting a Windows display stays local and respects typing", async (t) => {
+  for (const typing of [false, true]) {
+    const { desk, client, push } = await spokenRequest(t, extended(t));
+    const done = Promise.withResolvers();
+    desk.onEnd = done.resolve;
+    client.speech.recognize = async () => "Open Notepad.";
+    client.server =
+      client.complete =
+      desk.picture =
+        () => assert.fail("left the local command");
+    desk.onStartup = () => {
+      if (typing) desk.strokes++;
+      desk.cursor = { x: 800, y: 200 };
+    };
+    desk.later(200, () => {
+      desk.app = "notepad.exe";
+    });
+    push(10, true);
+    push(70);
+    await done.promise;
+    assert.deepEqual(desk.opened, typing ? [] : ["notepad.exe"]);
+    assert.deepEqual(ends(desk), typing ? ["notice"] : ["done"]);
+    assert.deepEqual(desk.sent, []);
+    desk.api.stop();
+  }
+});
+
 test("text for an app waits for its new window, not the one that's open", async (t) => {
   // Another document is in front, and a clock moves. Windows opens a new one.
   const desk = working(t);
@@ -858,6 +1415,81 @@ test("text for an app waits for its new window, not the one that's open", async 
   assert(music.now < 1500, "waited " + music.now + " ms");
 });
 
+for (const [name, exe] of [
+  ["notes", "Notepad.exe"],
+  ["chrome", "Chrome.exe"],
+]) {
+  test(
+    "opening " +
+      name +
+      " holds text back from an unrelated window that appeared first",
+    async (t) => {
+      for (const arrives of [false, true]) {
+        const desk = working(t);
+        desk.later(300, () => {
+          desk.switchTo("another window");
+          desk.app = "other.exe";
+          desk.frame++;
+        });
+        if (arrives)
+          desk.later(1400, () => {
+            desk.switchTo("destination");
+            desk.app = exe;
+            desk.frame++;
+          });
+        await desk.api.look();
+        await desk.api.act([{ action: "open", text: name }, type]);
+        assert.deepEqual(
+          desk.sent,
+          arrives
+            ? [
+                ["destination", "h"],
+                ["destination", "i"],
+              ]
+            : [],
+        );
+      }
+    },
+  );
+}
+
+test("an app opened for typing must still be in front after a wait", async (t) => {
+  const desk = working(t);
+  desk.later(300, () => {
+    desk.switchTo("note");
+    desk.app = "notepad.exe";
+    desk.frame++;
+  });
+  desk.later(750, () => {
+    desk.switchTo("chat");
+    desk.app = "chat.exe";
+  });
+  await desk.api.look();
+  await assert.rejects(
+    desk.api.act([{ action: "open", text: "notes" }, { action: "wait" }, type]),
+    /target changed/,
+  );
+  assert.deepEqual(desk.sent, []);
+});
+
+test("a final double-click needs a visible result before reporting success", async (t) => {
+  for (const changed of ["never", "on click", "on the next look"]) {
+    const desk = working(t);
+    await desk.api.look();
+    if (changed === "on click") desk.onClick = () => desk.frame++;
+    await desk.api.act([{ ...click, action: "double_click" }]);
+    if (changed === "on the next look") desk.frame++;
+    await desk.api.look();
+    desk.api.finish("The app opened");
+    assert.deepEqual(desk.sent, [["click"]]);
+    if (changed === "never") {
+      assert.deepEqual(ends(desk), ["notice"]);
+      assert.equal(desk.ended[0].id, "unsure");
+      assert.equal(desk.ended[0].right.act, "carry");
+    } else assert.deepEqual(ends(desk), ["done"], changed);
+  }
+});
+
 test("held back text is explained as a pause, not as a click", async (t) => {
   const desk = working(t);
   desk.onClick = () => {
@@ -871,8 +1503,7 @@ test("held back text is explained as a pause, not as a click", async (t) => {
   assert.equal(desk.ended[0].right.act, "carry");
 });
 
-async function spokenRequest(t) {
-  const desk = desktop(t);
+async function spokenRequest(t, desk = desktop(t)) {
   let visible = true;
   desk.bar.isVisible = () => visible;
   desk.bar.hide = () => {
@@ -942,6 +1573,208 @@ test("the bar and Stop stay visible while waiting for local speech recognition",
   assert.equal(desk.api.voice, false);
   assert.deepEqual(desk.sent, []);
   assert.deepEqual(desk.ended, []);
+});
+
+test("only a final standalone spoken Stop closes the session before any picture or model request", async (t) => {
+  for (const words of [
+    "STOP",
+    "Stop listening!",
+    "停止？",
+    "停止 ！",
+    "停止聆听。",
+    "停止聆聽",
+    "중지.",
+    "듣기 중지",
+  ]) {
+    const { desk, client, push } = await spokenRequest(t);
+    client.speech.recognize = async () => words;
+    client.complete = t.mock.fn(async () => '{"kind":"task"}');
+    client.server = async () => "unused";
+    desk.picture = t.mock.fn(() => "data:image/jpeg;base64,YWJj");
+    push(10, true);
+    push(59);
+    await new Promise(setImmediate);
+    assert.equal(desk.api.voice, true, words);
+    push(1);
+    await new Promise(setImmediate);
+    assert.equal(client.complete.mock.callCount(), 0, words);
+    assert.equal(desk.picture.mock.callCount(), 0, words);
+    assert.equal(desk.api.voice, false, words);
+    assert.equal(client.closed, true, words);
+    assert.deepEqual(desk.sent, []);
+    assert.deepEqual(desk.ended, []);
+  }
+});
+
+test("a preview or pause after Stop still allows a longer spoken request", async (t) => {
+  const { desk, client, push } = await spokenRequest(t);
+  const heard = [];
+  client.point = async (text) => {
+    heard.push(text);
+    return true;
+  };
+  client.speech.recognize = async () => "Stop";
+  push(22, true);
+  await new Promise(setImmediate);
+  push(35);
+  await new Promise(setImmediate);
+  assert.equal(desk.api.voice, true);
+  assert.deepEqual(heard, []);
+  for (const words of [
+    "Stop the video",
+    "停止播放",
+    "중지 버튼",
+    "s\u0640top",
+  ]) {
+    client.speech.recognize = async () => words;
+    push(10, true);
+    push(60);
+    await new Promise(setImmediate);
+    assert.equal(heard.at(-1), words);
+    assert.equal(desk.api.voice, true);
+  }
+  desk.api.stop();
+});
+
+test("a late spoken Stop cannot cancel a newer turn or intercept typed Stop", async (t) => {
+  const { desk, client, push } = await spokenRequest(t);
+  const pending = Promise.withResolvers();
+  client.speech.recognize = () => pending.promise;
+  push(10, true);
+  push(60);
+  await new Promise(setImmediate);
+  const reply = Promise.withResolvers();
+  client.server = async () => "unused";
+  desk.picture = () => "data:image/jpeg;base64,YWJj";
+  client.complete = async (_, point, signal, options) =>
+    options?.schema ? '{"kind":"task"}' : reply.promise;
+  const typed = desk.api.run("Stop");
+  await new Promise(setImmediate);
+  pending.resolve("Stop");
+  await new Promise(setImmediate);
+  assert.equal(desk.api.voice, true);
+  reply.resolve('{"answer":"Received","steps":[]}');
+  await typed;
+  assert.equal(desk.ended.at(-1).text, "Received");
+  desk.api.stop();
+});
+
+async function localReply(t, { hidden = false, question = false } = {}) {
+  const { desk, client, push } = await spokenRequest(t);
+  if (hidden) desk.bar.hide();
+  const pending = Promise.withResolvers();
+  const pictures = [];
+  desk.frame = "data:image/jpeg;base64,YWJj";
+  desk.picture = ({ kind, arg }) => {
+    pictures.push([kind, desk.bar.isVisible()]);
+    return kind === "zoom"
+      ? { frame: desk.frame, image: "data:image/jpeg;base64,ZGVm", region: arg }
+      : desk.frame;
+  };
+  client.server = async () => "unused";
+  let calls = 0;
+  client.complete = async () => {
+    if (!calls++)
+      return JSON.stringify({ kind: question ? "question" : "task" });
+    return calls === 2 ? pending.promise : '{"answer":"Done"}';
+  };
+  const turn = client.ask(
+    question ? "Which window is this?" : "Minimize the window",
+  );
+  await new Promise(setImmediate);
+  assert.equal(calls, 2);
+  assert.equal(desk.bar.isVisible(), !hidden);
+  assert.equal(desk.bar.isFocused(), false);
+  assert.equal(desk.front, "editor");
+  assert.deepEqual(pictures, [["frame", false]]);
+  t.after(() => desk.api.stop());
+  return {
+    desk,
+    client,
+    push,
+    pictures,
+    async reply(step) {
+      pending.resolve(step ? JSON.stringify({ steps: [step] }) : "The editor.");
+      await turn;
+    },
+  };
+}
+
+test("a slow local reply keeps Stop in reach and the bar out of later pictures", async (t) => {
+  for (const hidden of [false, true]) {
+    const { desk, reply, pictures } = await localReply(t, { hidden });
+    await reply({
+      action: "zoom",
+      x: 100,
+      y: 100,
+      w: 200,
+      h: 200,
+      effect: "none",
+    });
+    assert.deepEqual(pictures, [
+      ["frame", false],
+      ["zoom", false],
+    ]);
+    assert.equal(desk.ended.at(-1).text, "Done");
+    assert.equal(desk.bar.isVisible(), !hidden);
+    assert.equal(desk.front, "editor");
+  }
+  const { desk, reply } = await localReply(t, { question: true });
+  await reply();
+  assert.equal(desk.ended.at(-1).text, "The editor.");
+});
+
+test("a local reply can act once with the bar out of the way", async (t) => {
+  const { desk, reply } = await localReply(t);
+  desk.onClick = () => {
+    desk.frame = "data:image/jpeg;base64,ZGVm";
+    desk.visibleAtClick = desk.bar.isVisible();
+  };
+  await reply({ ...click, effect: "none" });
+  assert.deepEqual(desk.sent, [["click"]]);
+  assert.equal(desk.visibleAtClick, false);
+  assert.equal(desk.bar.isVisible(), true);
+});
+
+test("Stop or new speech during a local reply invalidates the old action", async (t) => {
+  for (const interrupt of ["stop", "speech", "stop while hiding"]) {
+    const { desk, push, reply } = await localReply(t);
+    if (interrupt === "stop") desk.api.stop();
+    else if (interrupt === "speech") push(10, true);
+    else desk.later(1, desk.api.stop);
+    await reply({ ...click, effect: "none" });
+    assert.equal(desk.bar.isVisible(), true);
+    assert.equal(desk.api.voice, interrupt === "speech");
+    assert.deepEqual(desk.sent, []);
+    assert.deepEqual(desk.ended, []);
+    assert.ok(!desk.asked);
+  }
+});
+
+test("spoken Stop discards an in-flight action and takes no new picture", async (t) => {
+  const { desk, client, push, pictures, reply } = await localReply(t);
+  client.speech.recognize = async () => "Stop";
+  push(10, true);
+  push(60);
+  await new Promise(setImmediate);
+  assert.equal(desk.api.voice, false);
+  await reply({ ...click, effect: "none" });
+  assert.deepEqual(pictures, [["frame", false]]);
+  assert.deepEqual(desk.sent, []);
+  assert.deepEqual(desk.ended, []);
+  assert.ok(!desk.asked);
+});
+
+test("a local reply still requires the original target and an untouched bar", async (t) => {
+  for (const refocus of [false, true]) {
+    const { desk, reply } = await localReply(t);
+    if (refocus) desk.api.barFocused();
+    else desk.frame = "data:image/jpeg;base64,ZGVm";
+    await reply({ ...click, effect: "none" });
+    assert.deepEqual(desk.sent, []);
+    if (refocus) assert.equal(desk.ended.at(-1).kind, "paused");
+    else assert.match(desk.ended.at(-1).text, /target changed/);
+  }
 });
 
 test("new speech restores only a bar hidden by Opensky and leaves focus alone", async (t) => {

@@ -88,9 +88,9 @@ If the computer can’t encrypt, Opensky doesn’t save the key. It says it will
 | Person | Opensky | Screen |
 | --- | --- | --- |
 | Chooses it | Asks for an address, and a key if there is one | `server` |
-| Presses **Connect** | Lists the models, sends each likely one a small test picture, and grays out those that can’t see | `server-done` |
-| Has a model that isn’t listed, or none that can see | Offers a field for its name and tests that one | `server-done`, `server-name` |
-| Changes the address, key or name after a test starts | Forgets that test. **Connect** tests what’s typed now | `server` |
+| Presses **Connect** | Lists the models. For a server on this computer or the local network, waits for **Continue** to test just the chosen model. For a public server, checks up to four likely models. Grays out models that can’t see the test picture. | `server-done` |
+| Has a model that isn’t listed, a server that rejects listing or no listed model that can see | Offers a field for its name and tests that one. A rejected key or an unreachable server still shows the error. | `server-done`, `server-name` |
+| Changes the address, key, name or model after a test starts | Ignores the old result. **Connect** checks the new details. **Continue** tests a new local selection | `server` |
 | Names a model that answers with nothing, an error or half a reply | Says it didn’t give a usable answer, and keeps the AI they had | `server-name` |
 | Uses an address without encryption | Allowed for home networks, with an amber note. Refused for addresses on the internet | `server-done` |
 | Gets no answer | Lists what to check. **Try again** | `server-none` |
@@ -172,7 +172,7 @@ Stop works from every state and goes straight to Idle.
 | Paused | The person opens the bar or uses an input the task needs. On Mac and Windows a voice request can keep reading, pointing or pressing a verified button while they type elsewhere | **Carry on** or Stop, or they type or open the bar again | `bar-paused` |
 | Recording | They asked to record | Time’s up or Stop | `bar-recording` |
 | Done | It worked and there’s nothing to say | After 2 seconds | `bar-done` |
-| Reply | There’s an answer | They ask again or hide it | `bar-reply`, `bar-long` |
+| Reply | There’s an answer | They ask again or choose **Close** to clear the finished reply and hide the bar | `bar-reply`, `bar-long` |
 
 ### Asking first
 
@@ -186,6 +186,7 @@ Stop works from every state and goes straight to Idle.
 | Pay, order or book | Yes, and not by voice | The amount first, then who and from what | `ask-pay` |
 | Record the screen | Yes | How long, and that there’s no sound | `ask-record` |
 | Type words for someone else to read | Yes, or always with “Every click and keystroke” | The exact words and where | `ask-type` |
+| Replace a named field or click a control in the separate browser | Always, by hand | Site and field with the replacement text, or site and control with a local preview. Cancel keeps the page unchanged. A changed target returns to the bar. | `ask-type`, `ask-click`, `bar-reply` |
 
 | Answer | Then | Screen |
 | --- | --- | --- |
@@ -237,7 +238,7 @@ Settings opens inside the bar, one page at a time. The × on every page closes i
 | Page | Contains | Screen |
 | --- | --- | --- |
 | Settings | Eight rows, each with its current value | `settings`, `win-settings` |
-| Your AI | The account, the model, speed on ChatGPT plans, live conversation where it exists | `settings-ai`, `settings-ai-google` |
+| Your AI | The account, the model, speed on ChatGPT plans, live conversation where it exists. On a local server, **More models** lists and searches without loading any model. Switching checks only the new choice and keeps the previous model on failure | `settings-ai`, `settings-ai-google` |
 | Switch AI | Offers the four setup options. If an OpenRouter environment key is available, choosing its row checks the key before switching. The old AI stays connected until the new one works | `settings-switch` |
 | Voice | On or off, language, listen when opened. With ChatGPT, whether speech becomes text on this computer. With any other AI, one line says who hears you | `settings-voice`, `settings-voice-chatgpt`, `settings-voice-google` |
 | Language | Automatic, recent ones, search | `settings-language` |
@@ -261,7 +262,7 @@ Each of these says what happened, what still works and the next step. None of th
 | The plan’s limit was reached | **Use another AI** | `off-limit` |
 | ChatGPT signed them out | **Sign in** | `off-signed-out` |
 | Their server stopped answering | **Try again** or **Use another AI** | `off-server` |
-| A click changed nothing | Stops rather than click twice. **Look again** | `off-unsure` |
+| Opensky couldn’t confirm a click | Stops to avoid a second click. **Look again** | `off-unsure` |
 | Windows protects the window | They do one step, then **Carry on** | `off-protected` |
 
 After any of these, the original request is kept, so nobody has to say it again.

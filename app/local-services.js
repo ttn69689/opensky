@@ -1,4 +1,5 @@
 const { whisperLanguage } = require("./languages");
+const { cleanTranscript } = require("./commands");
 const { translate } = require("./i18n");
 // The only configurable part of a local endpoint is its TCP port. Never follow
 // redirects, send API credentials or route local requests through a hosted fallback.
@@ -277,6 +278,7 @@ async function transcribe(wav, request, signal, language, tr) {
       );
     throw timeout(error);
   });
+  if (requestSignal.aborted) throw timeout(requestSignal.reason);
   if (!res.ok)
     throw Error("Local speech recognition failed. Check whisper-server.");
   const data = await res.json().catch((error) => {
@@ -284,12 +286,10 @@ async function transcribe(wav, request, signal, language, tr) {
       throw timeout(requestSignal.reason ?? error);
     throw Error("Local speech recognition failed. Check whisper-server.");
   });
+  if (requestSignal.aborted) throw timeout(requestSignal.reason);
   const text = data?.text;
   if (typeof text !== "string") throw Error("Missing local transcript.");
-  const trimmed = text
-    .trim()
-    .replace(/[.!?。]+$/u, "")
-    .trim();
+  const trimmed = cleanTranscript(text, language);
   if (hint && hint.replace(/[.。]+$/u, "") === trimmed) return "";
   return /^(?:\[.*\]|\(.*\)|♪.*|you|thank you|thanks for watching)$/i.test(
     trimmed,

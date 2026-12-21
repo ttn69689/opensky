@@ -1,3 +1,7 @@
+// The area around a click used for both visual comparison and deciding
+// when to finish a slow approach without hovering over the target first.
+const clickPatch = { width: 240, height: 108 };
+
 // The public representation never includes native IDs, window titles, input
 // values or process handles. Keep the original record for local hit testing.
 const roles = new Set([
@@ -44,15 +48,18 @@ function focusData(value, token) {
   };
 }
 
-function controlMap(snapshot, bounds) {
+function controlMap(snapshot, bounds, named = false) {
   const items = [];
   if (
     typeof snapshot?.window !== "string" ||
     !snapshot.window ||
-    !Array.isArray(snapshot.controls)
+    !Array.isArray(snapshot.controls) ||
+    (named && (snapshot.truncated || snapshot.controls.length > 512))
   )
     return items;
-  for (const control of snapshot.controls.slice(0, 128)) {
+  // Keep the other controls for the overlap check, even on a name search.
+  const controls = named ? snapshot.controls : snapshot.controls.slice(0, 128);
+  for (const control of controls) {
     if (
       !roles.has(control?.role) ||
       typeof control.id !== "string" ||
@@ -143,6 +150,7 @@ function findLabel(items, { label, button }) {
   return matches.length === 1 ? matches[0] : null;
 }
 module.exports = {
+  clickPatch,
   controlMap,
   focusData,
   hints,

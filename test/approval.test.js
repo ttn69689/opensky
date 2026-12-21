@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { cost, named, needsHand } = require("../app/controls/cost");
 const { question, visible } = require("../app/controls/question");
 const { Answer, spokenAnswer } = require("../app/controls/answer");
+const { loudness } = require("../app/wave");
 const { Guard } = require("../app/controls/guard");
 const { translate } = require("../app/i18n");
 const tr = (text, values) => translate("en", text, values);
@@ -155,6 +156,25 @@ test("the question names the action and shows the exact words", () => {
   );
 });
 
+test("Page Up and Page Down keep their two-word names in a question", () => {
+  const ask = (text, platform) =>
+    question({ step: press(text), kind: "unknown" }, tr, { platform }).title;
+  assert.equal(ask("pagedown", "darwin"), "Press Page Down?");
+  assert.equal(ask("shift+pageup", "darwin"), "Press ⇧ Page Up?");
+  assert.equal(ask("pageup", "win32"), "Press Page Up?");
+  assert.equal(ask("ctrl+pagedown", "linux"), "Press Ctrl + Page Down?");
+  const step = press("ctrl+pagedown", "send");
+  const review = question({ step, kind: "send", app: browser }, tr, {
+    platform: "win32",
+  });
+  assert.equal(review.title, "Send this?");
+  assert.equal(
+    review.details,
+    "Opensky will press Ctrl + Page Down in Google Chrome.",
+  );
+  assert.equal(step.text, "ctrl+pagedown");
+});
+
 test("hidden characters and line breaks in text are visible", () => {
   assert.equal(visible("a\nb"), "a↵\nb");
   assert.equal(visible("pay‮tam"), "pay[U+202E]tam");
@@ -210,6 +230,77 @@ test("speech from before the question is never an answer to it", async () => {
   assert.equal(clips, 1);
 });
 
+test("the question shows the same level as the bar before and during an answer", async () => {
+  const levels = [];
+  const answers = [];
+  const heard = new Answer({
+    rate: 16000,
+    words: { yes: "Allow", no: "Cancel" },
+    level: (value) => levels.push(value),
+    answer: (yes) => answers.push(yes),
+    transcribe: async () => "Cancel",
+  });
+  const quiet = Buffer.alloc(642, 0x7f).subarray(1, 641).fill(0);
+  for (let i = 0; i < 4; i++) heard.audio(quiet);
+  // A broken block must neither move the meter nor restart the quiet period.
+  for (const size of [0, 1, 639, 642]) heard.audio(Buffer.alloc(size, 127));
+  heard.audio(null);
+  heard.audio({ byteLength: 640 });
+  for (let i = 0; i < 4; i++) heard.audio(block(0));
+  assert.deepEqual(levels, Array(8).fill(0));
+  heard.audio(new Int16Array(block(1500)));
+  for (let i = 0; i < 3; i++) heard.audio(new DataView(block(6000)));
+  assert.deepEqual(levels.slice(8), [loudness(block(1500)), 1, 1, 1]);
+  assert.deepEqual(answers, []);
+  for (let i = 0; i < 18; i++) heard.audio(block(0));
+  await new Promise(setImmediate);
+  assert.deepEqual(answers, [false]);
+  heard.close();
+});
+
+test("short chunks cannot stand in for the quiet period before an answer", async () => {
+  let clips = 0;
+  const heard = new Answer({
+    rate: 16000,
+    words: { yes: "Allow", no: "Cancel" },
+    answer: assert.fail,
+    transcribe: async () => (clips++, ""),
+  });
+  for (let i = 0; i < 8; i++) heard.audio(Buffer.alloc(2));
+  for (let i = 0; i < 5; i++) heard.audio(block(6000));
+  for (let i = 0; i < 18; i++) heard.audio(block(0));
+  await new Promise(setImmediate);
+  assert.equal(clips, 0);
+  heard.close();
+});
+
+test("closing the question stops the meter and discards a late Allow", async () => {
+  const pending = Promise.withResolvers();
+  const levels = [];
+  const answers = [];
+  let signal;
+  const heard = new Answer({
+    rate: 16000,
+    words: { yes: "Allow", no: "Cancel" },
+    level: (value) => levels.push(value),
+    answer: (yes) => answers.push(yes),
+    transcribe: (_, abort) => {
+      signal = abort;
+      return pending.promise;
+    },
+  });
+  for (let i = 0; i < 8; i++) heard.audio(block(0));
+  for (let i = 0; i < 4; i++) heard.audio(block(6000));
+  for (let i = 0; i < 18; i++) heard.audio(block(0));
+  heard.close();
+  assert.ok(signal.aborted);
+  heard.audio(block(6000));
+  pending.resolve("Allow");
+  await new Promise(setImmediate);
+  assert.equal(levels.length, 30);
+  assert.deepEqual(answers, []);
+});
+
 function setup({ name = "Search", mode = "matters", front, allow = true }) {
   const asked = [];
   const control = {
@@ -238,6 +329,55 @@ function setup({ name = "Search", mode = "matters", front, allow = true }) {
   return { guard, asked };
 }
 const middle = { action: "click", x: 500, y: 500 };
+
+test("modifier order and repetition cannot skip review or change the key shown", async () => {
+  const { validate } = require("../app/commands");
+  const mail = { id: "com.apple.mail", name: "Mail" };
+  for (const [app, text, kind] of [
+    [mail, "shift+command+d", "send"],
+    [browser, "alt+primary+v", "move"],
+    [terminal, "shift+primary+v", "run"],
+    [terminal, "shift+ctrl+v", "run"],
+    [terminal, "ctrl+ctrl+v", "run"],
+    [terminal, "primary+primary+v", "run"],
+    [terminal, "primary+ctrl+v", "run"],
+    [null, "ctrl+primary+v", "unknown"],
+  ]) {
+    const [step] = validate([press(text, "none")]);
+    const chord = step.text;
+    const { guard, asked } = setup({ front: () => app, allow: false });
+    await guard.observe("frame");
+    await assert.rejects(
+      guard.before(step, async () => {}),
+      /cancelled/,
+      text,
+    );
+    assert.equal(asked.length, 1, text);
+    assert.equal(asked[0].kind, kind, text);
+    assert.equal(asked[0].step.text, chord);
+    assert.equal(asked[0].hand, kind === "run" || kind === "unknown");
+  }
+  for (const platform of ["win32", "linux"]) {
+    assert.equal(
+      cost(press("shift+ctrl+d", "none"), { app: mail, platform }),
+      "send",
+    );
+    assert.equal(
+      cost(press("ctrl+alt+v", "none"), { app: browser, platform }),
+      "move",
+    );
+  }
+  assert.equal(
+    cost(press("shift+ctrl+d", "none"), { app: mail, platform: "darwin" }),
+    null,
+  );
+  assert.equal(cost(press("shift+v", "none"), { app: terminal }), null);
+  assert.equal(cost(press("shift+ctrl+v", "none"), { app: browser }), null);
+  assert.equal(
+    cost(press("alt+primary+shift+v", "none"), { app: browser }),
+    "unknown",
+  );
+});
 
 test("the guard asks only for what could cost something", async () => {
   for (const [name, count] of [

@@ -37,6 +37,8 @@ function voiceSetup(platform = "win32") {
       },
     },
     "./native": {},
+    "./presence": {},
+    "./controls/review": { reviewing: () => false },
     "./permissions": { requestMicrophone: () => permission.promise },
     "./updates": { Updates: class {} },
     "./controls/platform": {
@@ -179,6 +181,41 @@ test("a failed voice trial can be tried again", async () => {
   loads[1].resolve();
   await retry;
   assert.deepEqual(events, ["show", "listen"]);
+});
+
+test("stopping the trial cancels local transcription after the clip was submitted", async () => {
+  const { setup, loads, invoke } = voiceSetup();
+  const late = Promise.withResolvers();
+  const signals = [],
+    heard = [];
+  setup.transcribe = async (_, signal) => {
+    signals.push(signal);
+    return signals.length === 1 ? late.promise : "Scroll down";
+  };
+  setup.isScroll = (text) => text === "Scroll down";
+  setup.send = (name, data) => {
+    if (name === "heard") heard.push(data);
+  };
+  async function speak() {
+    const start = invoke("listen");
+    loads.at(-1).resolve();
+    await start;
+    for (let i = 0; i < 10; i++) setup.audio(Buffer.alloc(640, 20));
+    for (let i = 0; i < 60; i++) setup.audio(Buffer.alloc(640));
+    await new Promise(setImmediate);
+  }
+  await speak();
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0].aborted, false);
+  await invoke("quiet");
+  assert.equal(signals[0].aborted, true);
+  await speak();
+  late.resolve("Scroll up");
+  await new Promise(setImmediate);
+  assert.deepEqual(heard, [{ text: "Scroll down", scroll: true }]);
+  assert.equal(signals.length, 2);
+  await invoke("quiet");
+  assert.equal(signals[1].aborted, false);
 });
 
 test("macOS microphone permission arriving after setup closes stays unused", async () => {

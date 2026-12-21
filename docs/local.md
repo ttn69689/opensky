@@ -10,7 +10,7 @@ The rest of this page is for Linux, or for running a model of your own with **Ol
 2. Run `ollama pull qwen3-vl:2b-instruct`. This was the quickest model in my [pointing test](latency.md#local-models).
 3. In setup, or under **Settings → Your AI → Switch**, choose **Connect your own server** and enter `http://localhost:11434/v1`. Press **Connect**, pick the model and press **Continue**. Try `point to the mute button` while the call controls are visible. This phrasing draws a label. It won’t click a guessed coordinate.
 
-Opensky sends each likely model a tiny test picture and grays out those that can’t see it. For speech on Linux, add Whisper below.
+On this computer or your local network, **Connect** asks for the list without asking the server to load a model. **Continue** sends just the model you picked a tiny test picture. If it can’t identify the colors, choose another model. If yours isn’t listed, type its name and press **Connect** to test it directly. For speech on Linux, add Whisper below.
 
 I’d try [Qwen3-VL 2B Instruct](https://ollama.com/library/qwen3-vl:2b-instruct) first. It placed the marker inside all seven controls in my [screenshot test](latency.md#pointing-at-controls). [4B Instruct](https://ollama.com/library/qwen3-vl:4b-instruct) matched that result and took longer. Gemma 3 4B found one of seven. Check the labels in your own apps before asking a model to click. These results cover seven images and say little about longer tasks.
 
@@ -35,6 +35,8 @@ After an answer, try “What did I just ask?” or “No, I meant the second sug
 This applies to your own server, Vercel AI Gateway, OpenRouter and TrustedRouter, typed or spoken. It does not change a live conversation. The company or server you chose still receives the question and conversation history.
 
 ## Add voice with Whisper
+
+Once you’re listening with Whisper, you can say “Stop” or “Stop listening” on its own to end the session. “停止” and “중지” also work. Wait for the normal pause at the end of your sentence. To stop immediately, or when a live model hears you directly, press **Stop**. During a spoken approval, “Stop” declines the pending action.
 
 **The Mac and Windows apps include Whisper.** There’s nothing to install or start. Opensky runs it when you first use voice and stops it when you quit. While it’s in use, your audio stays on this computer. A live conversation sends your voice to that AI instead. Check **Settings → Voice** before you speak. It shows who hears you.
 
@@ -104,6 +106,8 @@ Start listening and ask “What color is the button now?” as you switch window
 | MonstarX Studio | `127.0.0.1:8080` | `OPENSKY_STUDIO_PORT` |
 | Whisper | `127.0.0.1:8178` | `OPENSKY_WHISPER_PORT` |
 | MiniCPM | `127.0.0.1:9060` | `OPENSKY_MINICPM_PORT` |
+
+If Ollama listens on port 11435, enter `http://localhost:11435/v1` under **Connect your own server**. For an existing Ollama connection from Opensky 0.8, set `$env:OPENSKY_OLLAMA_PORT = '11435'` in PowerShell, then start Opensky from that same session.
 
 Overrides change the client port only. Use trusted local services. Loopback keeps traffic on this computer, but other programs on it could impersonate a service. Opensky rejects redirects and requires Studio’s restricted MiniCPM build. That server uses temporary media files. An interrupted process can leave files behind. [Read the privacy notes](../SECURITY.md) before sharing a sensitive window.
 

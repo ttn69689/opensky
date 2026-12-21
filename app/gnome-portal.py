@@ -24,12 +24,16 @@ REMOTE = "org.freedesktop.portal.RemoteDesktop"
 CAST = "org.freedesktop.portal.ScreenCast"
 IDLE = "org.gnome.Mutter.IdleMonitor"
 KEYBOARD, POINTER = 1, 2
+REQUIRED_DEVICES = KEYBOARD | POINTER
 MONITOR = 1
 CURSOR_METADATA = 4
+POINTER_TIMEOUT = 0.35
 KEEP_UNTIL_REVOKED = 2
 BUTTONS = {"left": 0x110, "right": 0x111}
 CONTROL = {"\n": 0xFF0D, "\t": 0xFF09}
 SHIFT, INSERT = 0xFFE1, 0xFF63
+INPUT_SOURCES = "org.gnome.desktop.input-sources"
+LAYOUT_ERROR = "Unknown keyboard layout"
 V = GLib.Variant
 
 
@@ -92,7 +96,12 @@ class Keyboard:
     """GNOME ignores a key that the active layout doesn't have, without an error."""
 
     def __init__(self):
-        self.settings = Gio.Settings.new("org.gnome.desktop.input-sources")
+        # GSettings aborts the helper if the schema or a requested key is missing.
+        source = Gio.SettingsSchemaSource.get_default()
+        schema = source.lookup(INPUT_SOURCES, True) if source else None
+        self.settings = None
+        if schema and schema.has_key("sources") and schema.has_key("mru-sources"):
+            self.settings = Gio.Settings.new(INPUT_SOURCES)
         self.layouts = {}
 
     def layout(self, name):
@@ -101,13 +110,28 @@ class Keyboard:
         return self.layouts[name]
 
     def active(self):
-        # The most recently used source comes first. GNOME keeps it up to date.
-        sources = self.settings.get_value("mru-sources").unpack()
+        if self.settings is None:
+            raise RuntimeError(LAYOUT_ERROR)
+        recent = self.settings.get_value("mru-sources").unpack()
         available = self.settings.get_value("sources").unpack()
-        sources = [s for s in sources if s in available] or available
-        kind, name = sources[0] if sources else ("xkb", "us")
+        # With several sources, only GNOME's most recent one identifies the layout.
+        if len(available) == 1:
+            kind, name = available[0]
+        elif recent and recent[0] in available:
+            kind, name = recent[0]
+        else:
+            raise RuntimeError(LAYOUT_ERROR)
         # An input method such as Pinyin turns letters into something else.
-        return self.layout(name) if kind == "xkb" else {}
+        if kind == "ibus" and name.strip():
+            return {}
+        # Empty XKB names select a default. A failed lookup must not turn into
+        # a paste or a US key position for a shortcut.
+        if kind != "xkb" or not all(part.strip() for part in name.split("+")):
+            raise RuntimeError(LAYOUT_ERROR)
+        keys = self.layout(name)
+        if not keys:
+            raise RuntimeError(LAYOUT_ERROR)
+        return keys
 
     def text(self, value):
         """Return the keys for this text, or None if it has to be pasted."""
@@ -174,6 +198,24 @@ class Activity:
         return self.touched > 0 and now - self.touched < self.RECENT
 
 
+def can_share(results):
+    """Only remember a choice that supplies both devices and one usable monitor."""
+    devices = results.get("devices", 0)
+    if not isinstance(devices, int) or devices & REQUIRED_DEVICES != REQUIRED_DEVICES:
+        return False
+    try:
+        ((node, monitor),) = results["streams"]
+        width, height = monitor["size"]
+        x, y = monitor.get("position", (0, 0))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (
+        all(type(n) is int for n in (node, x, y, width, height))
+        and width > 0
+        and height > 0
+    )
+
+
 class Desktop:
     def __init__(self, loop, emit):
         self.loop = loop
@@ -182,7 +224,7 @@ class Desktop:
         self.activity = Activity()
         self.keyboard = Keyboard()
         self.session = self.pipeline = self.sample = None
-        self.cursor = self.target = None
+        self.cursor = self.target = self.pending_move = None
         self.observed = self.requested = 0
         self.count = 0
         self.waiting = None
@@ -208,9 +250,13 @@ class Desktop:
             self.bus.signal_unsubscribe(subscription)
             self.waiting = None
             code, results = params.unpack()
-            # GNOME replaces the token each time, so keep it even when stopping.
-            if results.get("restore_token"):
-                self.emit({"event": "token", "token": results["restore_token"]})
+            # Even a screen-only grant can be remembered. Restoring it would
+            # skip the chooser and fail again. Keep a full grant even on Stop.
+            if method == "Start" and code == 0:
+                if not can_share(results):
+                    self.emit({"event": "incomplete"})
+                elif results.get("restore_token"):
+                    self.emit({"event": "token", "token": results["restore_token"]})
             if self.stopping:
                 self.session = results.get("session_handle", self.session)
                 self.finish()
@@ -290,7 +336,7 @@ class Desktop:
                 lambda *_: self.closed(),
             )
             options = {
-                "types": V("u", KEYBOARD | POINTER),
+                "types": V("u", REQUIRED_DEVICES),
                 "persist_mode": V("u", KEEP_UNTIL_REVOKED),
             }
             if restore:
@@ -326,7 +372,7 @@ class Desktop:
             )
 
         def started(results):
-            if results.get("devices", 0) & 3 != 3 or not results.get("streams"):
+            if not can_share(results):
                 raise RuntimeError(
                     "Turn on “Allow Remote Interaction” and choose a display "
                     "when GNOME asks."
@@ -386,26 +432,33 @@ class Desktop:
         return Gst.FlowReturn.OK
 
     def update(self, sample, received):
+        if received < self.observed:
+            return False
         data = sample.get_buffer()
         # Cursor-only updates must not replace the last screen image.
         if data.get_size():
             self.sample = sample
+        caps = sample.get_caps().get_structure(0)
+        width, height = caps.get_value("width"), caps.get_value("height")
+        self.scaled = (width, height) != tuple(self.size)
+        self.observed = received
         meta = GstVideo.buffer_get_video_region_of_interest_meta_id(data, 0)
-        if meta:
-            self.observed = received
-            caps = sample.get_caps().get_structure(0)
-            # Frames use physical pixels. Input uses logical coordinates.
-            point = (
-                self.origin[0] + meta.x * self.size[0] / caps.get_value("width"),
-                self.origin[1] + meta.y * self.size[1] / caps.get_value("height"),
+        # GNOME can drop the metadata when the pointer leaves this monitor.
+        if not meta or not (0 <= meta.x < width and 0 <= meta.y < height):
+            self.cursor = None
+            return False
+        # Frames use physical pixels. Input uses logical coordinates.
+        point = (
+            self.origin[0] + meta.x * self.size[0] / width,
+            self.origin[1] + meta.y * self.size[1] / height,
+        )
+        if point != self.cursor:
+            ours = self.target and all(
+                abs(a - b) <= 2 for a, b in zip(point, self.target)
             )
-            if point != self.cursor:
-                ours = self.target and all(
-                    abs(a - b) <= 2 for a, b in zip(point, self.target)
-                )
-                if not ours:
-                    self.activity.pointer(time.monotonic())
-                self.cursor = point
+            if not ours:
+                self.activity.pointer(time.monotonic())
+            self.cursor = point
         return False
 
     def first_frame(self, deadline, done, fail):
@@ -479,40 +532,82 @@ class Desktop:
     def settle(self, message):
         # After a review, only discard input up to the approval itself.
         self.activity.settle(time.monotonic(), 0 if message.get("reviewed") else 0.3)
+        self.pending_move = None
 
-    def move(self, message):
-        x, y = message["x"], message["y"]
-        self.target = (x, y)
-        self.notify(
-            "NotifyPointerMotionAbsolute",
-            "(oa{sv}udd)",
-            self.node,
-            float(x - self.origin[0]),
-            float(y - self.origin[1]),
+    def fresh_cursor(self):
+        return (
+            self.cursor is not None
+            and self.observed > self.requested
+            and 0 <= time.monotonic() - self.observed <= POINTER_TIMEOUT
         )
+
+    def inside(self, target):
+        return all(
+            start <= value < start + size
+            for value, start, size in zip(target, self.origin, self.size)
+        )
+
+    def move(self, target):
+        x, y = target
+        if self.scaled:
+            # GNOME 46 divides absolute positions by the monitor scale again.
+            # Relative motion stays in logical units, including fractional pixels.
+            self.notify(
+                "NotifyPointerMotion",
+                "(oa{sv}dd)",
+                x - self.cursor[0],
+                y - self.cursor[1],
+            )
+        else:
+            self.notify(
+                "NotifyPointerMotionAbsolute",
+                "(oa{sv}udd)",
+                self.node,
+                float(x - self.origin[0]),
+                float(y - self.origin[1]),
+            )
+        self.target = target
         self.requested = time.monotonic()
 
     def confirmed(self, target):
         return (
             not self.stopping
-            and self.cursor is not None
-            and self.observed > self.requested
+            and self.inside(target)
+            and self.fresh_cursor()
             and tuple(round(value) for value in self.cursor) == target
         )
 
     def after_move(self, message, done, fail):
-        self.move(message)
-        target = self.target
-        deadline = self.requested + 0.35
+        if self.stopping:
+            return
+        target = (message["x"], message["y"])
+        # A stationary pointer may produce no new frame. A no-op needs no
+        # motion or new timestamp. A click still checks the original reading.
+        if self.pending_move is None and self.confirmed(target):
+            done()
+            return
+        # Only a successful check can unlock this move for a click. A late
+        # frame after failure or a superseded timer cannot do so.
+        move = self.pending_move = object()
+        problem = "Paused. GNOME could not confirm the pointer position."
+        if not self.inside(target) or (self.scaled and not self.fresh_cursor()):
+            fail(problem)
+            return
+        self.move(target)
+        deadline = self.requested + POINTER_TIMEOUT
 
         def check():
             if self.stopping:
                 return False
-            if self.confirmed(target):
+            if self.pending_move is not move:
+                fail(problem)
+                return False
+            if self.observed <= deadline and self.confirmed(target):
+                self.pending_move = None
                 done()
                 return False
             if time.monotonic() >= deadline:
-                fail("Paused. GNOME could not confirm the pointer position.")
+                fail(problem)
                 return False
             return True
 
@@ -520,7 +615,8 @@ class Desktop:
         GLib.timeout_add(8, check)
 
     def click(self, message):
-        if not self.confirmed((message["x"], message["y"])):
+        target = (message["x"], message["y"])
+        if self.pending_move is not None or not self.confirmed(target):
             raise RuntimeError("Paused. The pointer moved off target.")
         button = BUTTONS[message["button"]]
         for _ in range(message["count"]):
@@ -570,6 +666,8 @@ class Desktop:
             self.key(code, 0)
 
     def paste(self, _message):
+        # The source may have disappeared while Opensky saved the clipboard.
+        self.keyboard.active()
         # Terminals don't paste with Ctrl + V. This works in both.
         self.chord([(SHIFT, False), (INSERT, False)])
 

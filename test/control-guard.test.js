@@ -234,6 +234,39 @@ test("centered navigation buttons require approval before native activation", as
     assert.deepEqual(events, ["ask"]);
   }
 });
+test("a different window during approval blocks native input even if the pointer stays still", async () => {
+  for (const detected of [true, false]) {
+    let window = "editor";
+    let reads = 0;
+    const { guard, events } = setup({
+      snapshot: () => ({
+        window,
+        controls: window === "editor" ? [button] : [],
+      }),
+      allow() {
+        window = "dialog";
+        return true;
+      },
+    });
+    guard.read = async () => {
+      reads++;
+      return window;
+    };
+    await guard.observe("editor");
+    await assert.rejects(
+      guard.before(click, async (reviewed) => {
+        if (reviewed && detected && window !== "editor")
+          throw Error("Paused · You took control");
+      }),
+      detected ? /You took control/ : /target changed/,
+    );
+    assert.deepEqual(events, ["ask"]);
+    // A takeover stops immediately. Otherwise the four allowed reads give
+    // a closing approval panel time to disappear, without retrying input.
+    assert.equal(reads, detected ? 0 : 4);
+  }
+});
+
 test("an approval applies once to the original target and cannot come from model text", async () => {
   const { guard, events } = setup({
     snapshot: () => view({ ...button, name: "Send" }),
@@ -425,6 +458,58 @@ test("if an approved target changes, or a native press fails, never retry with t
     assert.deepEqual(events, options.screen ? ["ask"] : ["ask", "press"]);
   }
 });
+test("a pointer-only button requires a fresh foreground match and unchanged pixels", async () => {
+  for (const [same, next, allowed] of [
+    [true, "before", true],
+    [true, "moved", false],
+    [false, "before", false],
+    ["late", "before", false],
+    [null, "before", false],
+  ]) {
+    const { guard, events } = await painted({
+      reviewMode: () => "all",
+      screen: ["before", next],
+      press: () => "pointer",
+      matches: () => same,
+    });
+    guard.access.focus = () => ({ window: "private-window" });
+    await guard.observe("before");
+    const result = await guard.before(click, noop);
+    assert.equal(result.pressed, undefined);
+    if (allowed) await guard.recheck(result, click);
+    else await assert.rejects(guard.recheck(result, click), /changed/);
+    assert.deepEqual(events, ["ask", "press", "matches"]);
+  }
+});
+
+test("a background button cannot borrow the pointer when it lacks InvokePattern", async () => {
+  const { guard, events } = setup({ press: () => "pointer" });
+  guard.access.focus = () => ({
+    window: "another-window",
+    frame: { ...bounds, x: bounds.width },
+  });
+  await guard.observe("before");
+  await assert.rejects(
+    guard.before(click, noop, { background: true }),
+    /Paused/,
+  );
+  assert.deepEqual(events, ["ask", "press"]);
+});
+
+test("a reviewed pointer-only button stays bound to the foreground through dispatch", async () => {
+  const { guard } = await painted({
+    reviewMode: () => "all",
+    screen: ["before"],
+    press: () => "pointer",
+  });
+  const before = await guard.before(click, noop);
+  await guard.recheck(before, click);
+  guard.inFront = () => "another window";
+  await assert.rejects(before.verify(), /target changed/);
+  guard.inFront = () => null;
+  await assert.rejects(guard.before(click, noop), /target changed/);
+});
+
 test("a button check that the helper was too slow for leaves it to the picture", async () => {
   // Nothing was pressed. The window must be the one the button was seen in.
   const focus = (window) => async () =>
@@ -498,6 +583,40 @@ test("a fresh patch is checked at the raw click even if the app lacks controls",
   assert.deepEqual(events, ["ask"]);
 });
 
+test("control state stays local, even when sharing labels, and a late helper cannot waive it", async () => {
+  const box = { ...button, role: "checkbox", state: false };
+  const { guard } = setup({
+    snapshot: () => view(box),
+    matches: () => "late",
+  });
+  guard.access.focus = async () => ({ window: "private-window" });
+  const shared = await guard.observe("before", true);
+  assert.match(shared, /\["checkbox","Search",500,500\]/);
+  assert.doesNotMatch(shared, /state|true|false|local-only-id/);
+  const before = await guard.before(click, noop);
+  await assert.rejects(guard.recheck(before, click), /target changed/);
+});
+test("a state check needs both the expected result and a visible response", async () => {
+  const box = { ...button, role: "checkbox", state: false };
+  for (const answer of [true, "late", null]) {
+    const { guard } = setup({
+      snapshot: () => view(box),
+      matches: ({ control }) => (control.state ? answer : true),
+      screen: ["before", "before", answer === true ? "before" : "ring"],
+    });
+    await guard.observe("before");
+    const before = await guard.before(click, noop);
+    await guard.recheck(before, click);
+    const said = await guard.after(click, true, {
+      target: before.target,
+      arrived: true,
+    });
+    assert.match(said, /skipped/);
+    assert(guard.unverifiedClick);
+    assert.equal(box.state, false);
+  }
+});
+
 // Only the Windows desktop can give both input counters and the foreground
 // window synchronously. Use the default review level, as for a typed request.
 async function painted(options = {}) {
@@ -529,6 +648,42 @@ test("a brief Windows repaint can settle before a single verified press", async 
   await stable.guard.before(click, noop);
   assert.deepEqual(stable.waits, []);
   assert.deepEqual(stable.events, ["press"]);
+});
+test("a Windows repaint checks the original checkbox before the click and its new state afterward", async () => {
+  for (const outcome of ["toggled", "focus ring", "changed during wait"]) {
+    let checked = false;
+    const states = [];
+    const desk = await painted({
+      snapshot: () => view({ ...button, role: "checkbox", state: checked }),
+      screen: ["drawing", "before", "before", "ring"],
+      matches: ({ control }) => {
+        states.push(control.state);
+        return control.state === checked;
+      },
+    });
+    const { guard } = desk;
+    if (outcome === "changed during wait") {
+      desk.duringWait = () => (checked = true);
+      await assert.rejects(guard.before(click, noop), /target changed/);
+      assert.deepEqual(states, [false]);
+      continue;
+    }
+    const before = await guard.before(click, noop);
+    await guard.recheck(before, click);
+    await before.verify();
+    checked = outcome === "toggled";
+    await guard.after(
+      click,
+      { action: "press", text: "enter" },
+      {
+        target: before.target,
+        arrived: true,
+      },
+    );
+    assert.equal(guard.unverifiedClick, !checked);
+    assert.deepEqual(states, [false, false, true]);
+    assert.deepEqual(desk.waits, [100]);
+  }
 });
 test("a redraw can settle at the last pointer check, only once per click", async () => {
   const link = () => view({ ...button, role: "link" });
@@ -733,6 +888,18 @@ test("unrelated motion cannot confirm a click or unlock dependent input", async 
   guard.reset();
   assert.equal(guard.unverifiedClick, false);
 });
+test("a blinking caret cannot confirm a final click", async () => {
+  const { guard } = setup({ screen: ["caret on", "caret on"] });
+  guard.patchMatches = (a, b) => a.startsWith("caret") && b.startsWith("caret");
+  await guard.observe("caret off");
+  await guard.after(click, false, { arrived: true });
+  assert.equal(guard.unverifiedClick, true);
+  for (const frame of ["caret off", "new window"]) {
+    guard.saw(frame);
+    await guard.observe(frame);
+    assert.equal(guard.unverifiedClick, frame === "caret off");
+  }
+});
 test("a click that arrived lets typing follow, but is never sent twice", async () => {
   // Clicking into a text box often changes nothing that shows in a picture.
   const { guard, events } = setup({ snapshot: () => view() });
@@ -783,6 +950,46 @@ test("waiting for a click to finish drawing ends on a screen that always moves",
     /target changed/,
   );
 });
+test("the cached result of a tab click waits for its document to paint", async () => {
+  const tab = { ...button, role: "tab", state: false };
+  const { guard } = setup({ snapshot: () => view(tab) });
+  await guard.observe("before");
+  const before = await guard.before(click, noop);
+  await guard.recheck(before, click);
+  let elapsed = 0;
+  guard.delay = async (ms) => {
+    elapsed += ms;
+  };
+  guard.read = async () =>
+    elapsed < 400 ? "second tab with first document" : "second document";
+  await guard.after(click, false, {
+    arrived: true,
+    settle: true,
+    target: before.target,
+  });
+  assert.equal(guard.takeFrame().frame, "second document");
+  assert.equal(guard.unverified, false);
+  assert.ok(elapsed <= 600);
+});
+test("an ordinary click or an already selected tab can still settle early", async () => {
+  for (const control of [button, { ...button, role: "tab", state: true }]) {
+    const { guard } = setup({ snapshot: () => view(control) });
+    await guard.observe("before");
+    let elapsed = 0;
+    guard.delay = async (ms) => {
+      elapsed += ms;
+    };
+    guard.read = async () => "changed";
+    await guard.after(click, false, {
+      arrived: true,
+      settle: true,
+      target: { control },
+    });
+    assert.equal(guard.takeFrame().frame, "changed");
+    assert.equal(elapsed, 200);
+  }
+});
+
 test("delayed local feedback counts and unrelated actions keep whole-frame checks", async () => {
   const { guard } = setup({ screen: ["clock", "local", "scrolled"] });
   guard.patchMatches = (baseline, current, step) => {
@@ -818,6 +1025,103 @@ test("cancellation discards pending approval and verification", async () => {
   await assert.rejects(guard.after(click, false), { name: "AbortError" });
   assert.equal(guard.takeFrame(), null);
 });
+
+test("a focus request cannot outlive its turn or start after closing", async () => {
+  let reads = 0;
+  const keys = new Access(
+    {
+      focus({ signal }) {
+        if (++reads > 1) return { window: "new" };
+        return new Promise((resolve) =>
+          signal.addEventListener("abort", () => resolve({ window: "old" })),
+        );
+      },
+    },
+    500,
+  );
+  const access = new Access(null, 500, keys);
+  const first = access.focus();
+  const queued = access.focus();
+  await new Promise(setImmediate);
+  assert.equal(reads, 1);
+  access.close();
+  assert.deepEqual(await Promise.all([first, queued]), [null, null]);
+  assert.equal(reads, 1);
+  const notStarted = access.focus();
+  access.close();
+  assert.equal(await notStarted, null);
+  assert.equal(reads, 1);
+  assert.deepEqual(await access.focus(), { window: "new" });
+  assert.equal(reads, 2);
+});
+
+test("ending the session during a focus retry never starts another read", async () => {
+  const { guard } = setup();
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return { window: "old" };
+  };
+  guard.delay = async () => guard.reset();
+  const result = await guard.focusedIn();
+  assert.equal(reads, 1);
+  assert.equal(result, null);
+});
+
+test("Stop while waiting for a focused field cancels the next check", async () => {
+  const { guard } = setup();
+  guard.observation = { frame: "before", focus: { window: "old" } };
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return null;
+  };
+  guard.delay = async (ms) => {
+    if (ms === 50) guard.reset();
+  };
+  await assert.rejects(guard.before({ action: "type", text: "sample" }, noop), {
+    name: "AbortError",
+  });
+  assert.equal(reads, 1);
+});
+
+test("ending the session while a window settles stops keyboard checks", async () => {
+  const { guard } = setup();
+  guard.observation = { frame: "before" };
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return { window: "old" };
+  };
+  guard.read = async () => "after";
+  guard.delay = async () => guard.reset();
+  await assert.rejects(
+    guard.after({ action: "press", text: "up" }, false, { settle: true }),
+    { name: "AbortError" },
+  );
+  assert.equal(reads, 1);
+});
+
+test("Stop during an app launch discards its pending focus check", async () => {
+  const { guard } = setup();
+  const focus = Promise.withResolvers();
+  guard.observation = { frame: "before", focus: focus.promise };
+  let reads = 0;
+  guard.access.focus = () => {
+    reads++;
+    return null;
+  };
+  guard.read = async () => "after";
+  const pending = guard.after({ action: "open", text: "chrome" }, false, {
+    settle: true,
+  });
+  await new Promise(setImmediate);
+  guard.reset();
+  focus.resolve({ window: "old" });
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(reads, 0);
+});
+
 test("timeouts cancel a slow native request and discard its late result", async () => {
   const access = new Access(
     {

@@ -28,8 +28,16 @@ const macKeys = {
   enter: "Return",
   backspace: "Delete",
   delete: "Forward Delete",
+  pageup: "Page Up",
+  pagedown: "Page Down",
 };
-const otherKeys = { primary: "Ctrl", meta: "Win", enter: "Enter" };
+const otherKeys = {
+  primary: "Ctrl",
+  meta: "Win",
+  enter: "Enter",
+  pageup: "Page Up",
+  pagedown: "Page Down",
+};
 function keyNames(chord, platform = process.platform) {
   const mac = platform === "darwin";
   const names = mac ? macKeys : otherKeys;
@@ -45,7 +53,7 @@ const verbs = {
   right_click: "Right-click “{name}”?",
 };
 function question(
-  { step, item, kind, app, words = "", hand },
+  { step, item, kind, app, words = "", hand, browser },
   tr,
   { voice = false, keys = "", platform = process.platform } = {},
 ) {
@@ -82,7 +90,10 @@ function question(
       "Opensky can’t read what this button does. Check the picture first.",
     );
   };
-  if (kind === "pay") {
+  if (browser && action === "type") {
+    title = tr("Replace text in “{name}”?", { name });
+    details = tr("In {app}.", { app: where }) + "\n" + effect();
+  } else if (kind === "pay") {
     title = tr("Pay for this?");
     details = effect();
     no = "Don’t pay";
@@ -131,6 +142,8 @@ function question(
     title = tr("Click here?");
     details = effect();
   }
+  if (browser && kind === "agree")
+    details += "\n" + tr("In {app}.", { app: where });
   no = tr(no);
   const spoken = voice && !hand;
   const how = hand

@@ -1,5 +1,6 @@
 const { conversation } = require("./conversation");
 const { LocalCommands, validate, tool } = require("./commands");
+const { View, desktopTool, zoomInstructions } = require("./zoom");
 const { complete } = require("./complete");
 const { pointTarget } = require("./controls/map");
 const { instructions } = require("./realtime");
@@ -14,31 +15,32 @@ const {
   timeoutError,
 } = require("./local-services");
 const modelTimeout = 120000;
-const format = {
+const format = (client) => ({
   type: "object",
   properties: {
     answer: {
       type: "string",
       description: "Brief final answer. Empty while acting.",
     },
-    steps: { ...tool.parameters.properties.steps, minItems: 0 },
+    steps: { ...desktopTool(client).parameters.properties.steps, minItems: 0 },
   },
   required: ["answer", "steps"],
   additionalProperties: false,
-};
+});
 
 // Opensky's own server can hold a small model to exactly this: an answer, or
 // steps in which every action has what it needs.
-const at = (max) => ({ type: "integer", minimum: 0, maximum: max });
+const at = (max, min = 0) => ({ type: "integer", minimum: min, maximum: max });
 const { effect, text } = tool.parameters.properties.steps.items.properties;
-const step = (actions, needs) => ({
+const step = (actions, needs, outcome = effect) => ({
   type: "object",
-  properties: { action: { enum: actions }, ...needs, effect },
+  properties: { action: { enum: actions }, ...needs, effect: outcome },
   required: ["action", ...Object.keys(needs), "effect"],
   additionalProperties: false,
 });
 const point = { x: at(1000), y: at(1000) };
-const strict = {
+const readOnly = { type: "string", enum: ["none"] };
+const strict = (zoom) => ({
   anyOf: [
     {
       type: "object",
@@ -60,6 +62,16 @@ const strict = {
               step(["scroll"], {
                 dy: { type: "integer", minimum: -1500, maximum: 1500 },
               }),
+              ...(zoom
+                ? [
+                    step(
+                      ["zoom"],
+                      { ...point, w: at(500, 10), h: at(500, 10) },
+                      readOnly,
+                    ),
+                    step(["wait"], {}, readOnly),
+                  ]
+                : []),
             ],
           },
         },
@@ -68,7 +80,7 @@ const strict = {
       additionalProperties: false,
     },
   ],
-};
+});
 // A small model mixes up answering and clicking when it has to choose both at
 // once. Settle that first, without a picture, then ask for only one of them.
 const sorting = {
@@ -149,13 +161,14 @@ class LocalVision {
     this.speech.push(bytes);
   }
   async complete(messages, point, signal, options = {}) {
-    const { textOnly = false, schema = strict } = options;
+    const { textOnly = false, schema = strict(this.zoom) } = options;
     const { studio, here } = this;
     const url = here
       ? (await this.server()) + "/v1/chat/completions"
       : studio
         ? endpoint("studio") + "/v1/chat/completions"
         : endpoint("ollama") + "/api/chat";
+    signal.throwIfAborted();
     const common = { model: this.model, stream: false, messages };
     const body = studio
       ? {
@@ -175,7 +188,7 @@ class LocalVision {
         }
       : {
           ...common,
-          ...(point || textOnly ? {} : { format }),
+          ...(point || textOnly ? {} : { format: format(this) }),
           // Thinking models (qwen3.5) would spend the token budget reasoning
           // and return no answer. Models without thinking accept false.
           think: false,
@@ -202,6 +215,8 @@ class LocalVision {
     }).catch((error) => {
       throw requestError(error);
     });
+    // The transport can finish even after its deadline fired.
+    if (requestSignal.aborted) throw requestError();
     if (!response.ok)
       throw Error(
         (here ? "The local server" : studio ? "MonstarX Studio" : "Ollama") +
@@ -217,6 +232,7 @@ class LocalVision {
         throw requestError(error);
       throw Error("Invalid local model response.");
     }
+    if (requestSignal.aborted) throw requestError();
     const choice = data?.choices?.[0];
     const message = studio ? choice?.message : data?.message;
     if (typeof message?.content !== "string")
@@ -285,10 +301,11 @@ class LocalVision {
                   instructions +
                   (this.here
                     ? taskRules
-                    : ' Reply with JSON only, {"answer":"short final answer","steps":[]} or {"answer":"","steps":[{"action":"scroll","dy":600}]}. ' +
+                    : ' Reply with JSON only, {"answer":"short final answer","steps":[]} or {"answer":"","steps":[{"action":"scroll","dy":600,"effect":"none"}]}. ' +
                       (studio
-                        ? "Follow this schema: " + JSON.stringify(format)
+                        ? "Follow this schema: " + JSON.stringify(format(this))
                         : "")) +
+                  (this.zoom ? zoomInstructions : "") +
                   " Preferences: " +
                   this.preferences,
               },
@@ -297,7 +314,6 @@ class LocalVision {
       if (this.here && !target && !dialogue) {
         this.arm();
         this.status("Looking…");
-        await this.server();
         const { kind } = JSON.parse(
           await this.complete(
             [
@@ -312,7 +328,9 @@ class LocalVision {
         if (signal.aborted) return;
         if (kind === "question") return await this.look(text, signal);
       }
-      let rejected = false,
+      const view = new View(this);
+      let box,
+        rejected = false,
         acted = false,
         last,
         retry;
@@ -335,21 +353,22 @@ class LocalVision {
           if (!answer.trim()) throw Error("Missing local model response.");
           return this.answer(text, answer);
         }
-        const frame = await this.frame();
+        const shot = await view.read(() => !signal.aborted, box);
         if (signal.aborted) return;
+        const { image: frame, prompt: mode, hint } = shot;
+        box = undefined;
         if (
           typeof frame !== "string" ||
           !frame.startsWith("data:image/") ||
           !frame.includes(",")
         )
           throw Error("Missing screen image.");
-        const hint = this.observe && (await this.observe(frame));
-        if (signal.aborted) return;
         const prompt = target
           ? "Point to the center of the " +
             target +
             " in this screenshot. Return only one [x,y] pair, normalized from 0 to 1000 with origin at the top left. No explanation or markdown."
           : retry ||
+            mode ||
             (i ? "Here is the updated screen. Continue only if needed." : text);
         retry = undefined;
         const annotated = hint ? hint + "\n" + prompt : prompt;
@@ -369,10 +388,13 @@ class LocalVision {
               },
         );
         this.status("Thinking locally…");
+        const beforeAction = this.showStop?.();
         const content = await this.complete(messages, !!target, signal);
         if (signal.aborted) return;
         if (target) {
-          await this.act(marker(content, target));
+          await beforeAction?.();
+          if (signal.aborted) return;
+          await view.act(marker(content, target));
           if (!signal.aborted) this.done("Marked · " + target);
           return;
         }
@@ -394,24 +416,25 @@ class LocalVision {
             throw Error("Missing local model response.");
           return this.answer(text, answer);
         }
+        await beforeAction?.();
+        if (signal.aborted) return;
         messages[messages.length - 1] = { role: "user", content: prompt };
         messages.push({ role: "assistant", content });
-        // Small models can ask for the same step again and again. Opensky
-        // never repeats a click, so this is where the request ends. Nobody
-        // knows whether it worked, so don't say that it did.
-        if (this.here && last && repeats(last, steps))
-          return this.answer(
-            text,
-            "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.",
-          );
-        last = steps;
         let checked;
         try {
-          checked = validate(steps);
+          const next = view.resolve(steps);
+          box = next.box;
+          if (box) continue;
+          checked = next.steps;
         } catch (e) {
           // Small local models often misname an app or a key. Nothing ran yet,
           // so say why once and let the model correct the batch.
-          if (rejected) throw e;
+          if (
+            rejected ||
+            view.region ||
+            steps.some((s) => s?.action === "zoom")
+          )
+            throw e;
           rejected = true;
           retry =
             "Opensky rejected those steps before running them: " +
@@ -419,7 +442,15 @@ class LocalVision {
             ". Nothing changed on screen. Reply again for the same request and follow the schema exactly.";
           continue;
         }
-        const result = await this.act(checked);
+        // Compare full-screen coordinates, even when the model used a
+        // close-up for one of the attempts. Never repeat an uncertain click.
+        if (this.here && last && repeats(last, checked))
+          return this.answer(
+            text,
+            "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.",
+          );
+        last = checked;
+        const result = await view.act(checked);
         if (signal.aborted) return;
         acted = true;
         if (result) messages.push({ role: "user", content: result });
@@ -441,6 +472,7 @@ class LocalVision {
     if (typeof frame !== "string" || !frame.startsWith("data:image/"))
       throw Error("Missing screen image.");
     this.status("Thinking locally…");
+    this.showStop?.();
     const answer = await this.complete(
       [
         {

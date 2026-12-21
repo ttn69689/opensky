@@ -101,6 +101,8 @@ async function openWindowsApp(
     });
     await once(child, "spawn");
     child.unref();
+    // Store apps use Explorer to launch. It isn't the app that should get input.
+    if (!app.id) return path.basename(file);
   } catch {
     // A spawn error can contain the user's full installation path.
     throw Error("Could not open " + app.label + ".");

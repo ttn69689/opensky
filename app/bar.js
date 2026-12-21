@@ -1,9 +1,11 @@
 const $ = (id) => document.getElementById(id);
 const input = $("prompt");
 const panel = $("bar");
+const closeReply = $("close-reply");
 let practice = "";
 const lastBarButton = () => ($("go").hidden ? $("gear") : $("go"));
 const wave = new Wave($("wave"));
+closeReply.append(draw("close"));
 $("go").append(draw("mic"));
 $("stop").append(draw("stop"));
 
@@ -57,6 +59,7 @@ function resize(width, height) {
   sky.send("resize", width, height);
 }
 function fit() {
+  setRoom();
   const width = wantedWidth();
   panel.style.width = width + "px";
   const height = panel.offsetHeight;
@@ -66,13 +69,14 @@ function fit() {
   shrink = setTimeout(() => resize(width, panel.offsetHeight || height), 430);
 }
 new ResizeObserver(fit).observe(panel);
-// Long pages scroll inside the sheet, so the bar stays in reach.
+// Moving to a shorter display can leave the panel itself unchanged. Fit
+// open pages on a screen change and read the work area when opening one.
 function setRoom() {
   const room = Math.max(160, (screen.availHeight || 800) - 24);
-  $("settings").style.maxHeight = room + "px";
-  $("sheet").style.maxHeight = room - 42 + "px";
+  panel.style.setProperty("--room", room + "px");
 }
 setRoom();
+screen.addEventListener?.("change", fit);
 
 function announce(text) {
   if ($("live").textContent !== text) $("live").textContent = text;
@@ -80,7 +84,8 @@ function announce(text) {
 function refresh() {
   const typed = !!input.value.trim();
   const idle = mode === "idle";
-  const running = voice || busy || ["listening", "working"].includes(mode);
+  const running =
+    voice || busy || ["listening", "working", "waiting"].includes(mode);
   const recording = mode === "recording";
   panel.classList.toggle(
     "wide",
@@ -89,10 +94,13 @@ function refresh() {
   panel.classList.toggle("listening", mode === "listening");
   panel.classList.toggle("heard", mode === "listening" && !!said);
   input.hidden = !idle;
-  input.placeholder =
-    !$("sheet").hidden && $("sheet").dataset.kind === "reply"
-      ? tr("Ask a follow-up…")
-      : hint || tr("Ask Opensky…");
+  const hasReply = !$("sheet").hidden && $("sheet").dataset.kind === "reply";
+  input.placeholder = hasReply
+    ? tr("Ask a follow-up…")
+    : hint || tr("Ask Opensky…");
+  closeReply.hidden = !hasReply || !idle || running;
+  closeReply.title = tr("Close");
+  closeReply.setAttribute("aria-label", closeReply.title);
   $("words").hidden = idle || (mode === "listening" && !said);
   $("words").textContent = said;
   $("rec").hidden = !recording;
@@ -321,11 +329,12 @@ $("gear").onblur = () => {
 function releaseDisplay() {
   displayVersion++;
   if (recorder?.state === "recording") recorder.stop();
-  display?.getTracks().forEach((t) => t.stop());
+  const current = display;
   display = null;
+  opening = null;
   video.srcObject = null;
   frameCanvas.width = 0;
-  opening = null;
+  current?.getTracks().forEach((t) => t.stop());
 }
 function reset() {
   version++;
@@ -394,7 +403,14 @@ async function startVoice(automatic, trialId) {
     .connect(processor)
     .connect(context.destination);
   await context.resume();
-  if (v === version && session.capture) await capture();
+  if (v === version && session.capture) {
+    try {
+      await capture();
+    } catch (error) {
+      // Cancelling one screen request leaves the microphone running.
+      if (error !== screenCancelled) throw error;
+    }
+  }
 }
 $("command").onsubmit = async (e) => {
   e.preventDefault();
@@ -463,10 +479,24 @@ function typeInstead(e) {
   refresh();
   input.focus();
 }
+closeReply.onclick = () => {
+  if (closeReply.hidden || $("sheet").dataset.kind !== "reply") return;
+  closeSheet();
+  refresh();
+  sky.send("hide");
+};
 $("stop").onclick = () => sky.send("stop");
 $("carry").onclick = () => sky.send("next", "carry");
 document.onkeydown = (e) => {
   if (e.isComposing) return;
+  // Sending clears the prompt and turns Send into the microphone button.
+  // A held Enter on either control must not toggle voice.
+  if (
+    e.key === "Enter" &&
+    e.repeat &&
+    (e.target === input || e.target === $("go"))
+  )
+    return e.preventDefault();
   // The practice buttons are in a separate window. Cross over only at
   // the ends of the idle bar, leaving the usual Tab order intact inside it.
   if (
@@ -496,19 +526,26 @@ document.onkeydown = (e) => {
     refresh();
   } else sky.send("hide");
 };
+const screenCancelled = Error("Cancelled");
 function capture() {
   if (opening) return opening;
+  if (display) return Promise.resolve();
   const v = displayVersion;
   opening = (async () => {
     const s = await navigator.mediaDevices
       .getDisplayMedia({ video: { frameRate: 24 }, audio: false })
       .catch((cause) => {
-        if (v !== displayVersion) throw Error("Cancelled");
-        throw Error("Opensky couldn’t see the screen.", { cause });
+        // The source can fail even when Windows already allows sharing.
+        throw Error(
+          prefs?.platform === "win32" && cause?.name === "NotReadableError"
+            ? "Opensky couldn’t see the screen. Check screen capture in Windows Settings."
+            : "Opensky couldn’t see the screen.",
+          { cause },
+        );
       });
     if (v !== displayVersion) {
       s.getTracks().forEach((t) => t.stop());
-      throw Error("Cancelled");
+      throw screenCancelled;
     }
     display = s;
     s.getVideoTracks()[0].onended = () => {
@@ -516,10 +553,12 @@ function capture() {
     };
     video.srcObject = s;
     await video.play();
-  })();
-  // The next request starts over instead of repeating an old failure.
-  opening.catch(() => {
-    if (v === displayVersion) releaseDisplay();
+    if (v !== displayVersion) throw screenCancelled;
+    opening = null;
+  })().catch((error) => {
+    if (v !== displayVersion) throw screenCancelled;
+    releaseDisplay();
+    throw error;
   });
   return opening;
 }
@@ -536,7 +575,9 @@ async function media(kind, arg, fresh = false) {
       if (current === displayVersion) releaseDisplay();
     }
   }
+  const current = displayVersion;
   await capture();
+  if (current !== displayVersion) throw Error("Cancelled");
   if (kind === "record") {
     const parts = [];
     const blob = await new Promise((resolve, reject) => {
@@ -553,13 +594,13 @@ async function media(kind, arg, fresh = false) {
     return blob.arrayBuffer();
   }
   const { videoWidth: w, videoHeight: h } = video;
-  const c = kind === "crop" ? document.createElement("canvas") : frameCanvas;
-  const r = kind === "crop" ? arg : { x: 0, y: 0, w: 1000, h: 1000 };
-  const scale = kind === "crop" ? 1 : Math.min(1, 1440 / Math.max(w, h));
-  const width = Math.max(1, Math.round(((w * r.w) / 1000) * scale));
-  const height = Math.max(1, Math.round(((h * r.h) / 1000) * scale));
-  if (c.width !== width) c.width = width;
-  if (c.height !== height) c.height = height;
+  if (kind === "zoom") return detailSample(frameCanvas, video, arg);
+  if (kind !== "crop")
+    return drawScreen(frameCanvas, video, { x: 0, y: 0, width: w, height: h });
+  const c = document.createElement("canvas");
+  const r = arg;
+  c.width = Math.max(1, Math.round((w * r.w) / 1000));
+  c.height = Math.max(1, Math.round((h * r.h) / 1000));
   c.getContext("2d").drawImage(
     video,
     (w * r.x) / 1000,
@@ -571,7 +612,7 @@ async function media(kind, arg, fresh = false) {
     c.width,
     c.height,
   );
-  return kind === "crop" ? c.toDataURL() : c.toDataURL("image/jpeg", 0.78);
+  return c.toDataURL();
 }
 function record(seconds) {
   const started = performance.now();
@@ -630,6 +671,8 @@ sky.on("ui", async (name, data) => {
       break;
     case "listen":
       if (!voice) beginVoice(false, data);
+      // Carry on can arrive before the first transcript, with the mic still on.
+      else if (mode === "paused") show("listening");
       break;
     case "review":
       // The question has its own window, right on top of the bar.
@@ -694,7 +737,10 @@ sky.on("ui", async (name, data) => {
       releaseDisplay();
       break;
     case "cancel":
-      if (recorder?.state === "recording") recorder.stop();
+      // Keep a ready stream for this voice session. A pending open belongs
+      // to the cancelled command and must not hold up its replacement.
+      if (opening) releaseDisplay();
+      else if (recorder?.state === "recording") recorder.stop();
       break;
     case "media":
       try {

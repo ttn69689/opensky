@@ -51,6 +51,22 @@ test("malformed WebSocket JSON calls error callback instead of throwing uncaught
   assert.equal(ws.readyState, 3);
 });
 
+test("a closed or superseded Realtime request leaves the screen and callbacks alone", async () => {
+  const calls = [];
+  const { client, ws } = setup({
+    arm: () => calls.push("arm"),
+    cancel: () => calls.push("cancel"),
+    status: () => calls.push("status"),
+    frame: async () => calls.push("frame"),
+  });
+  await client.respond(client.generation - 1, "old request");
+  client.close();
+  await client.ask("late request");
+  assert.deepEqual(calls, []);
+  assert.deepEqual(ws.sent, []);
+  assert.deepEqual(client.queue, []);
+});
+
 test("closing before socket open discards queued frames and sends nothing on late open", async () => {
   const { client, ws } = setup();
   await client.ask("Hello");
@@ -256,7 +272,9 @@ test("an invalid later tool cannot leak its arguments or run a partial batch", a
     type: "function_call",
     name: "desktop",
     call_id: "one",
-    arguments: JSON.stringify({ steps: [{ action: "scroll", dy: 200 }] }),
+    arguments: JSON.stringify({
+      steps: [{ action: "scroll", effect: "none", dy: 200 }],
+    }),
   };
   await assert.rejects(
     client.receive({
@@ -340,4 +358,67 @@ test("Realtime connection failures use fixed messages without upstream text", ()
       if (locale !== "en") assert.notEqual(tr(message), message);
     }
   }
+});
+
+test("Realtime validates the completed response before spending one screen", async () => {
+  const sent = [];
+  const { client, ws, acted } = setup({
+    bind: (frame) => async (steps) => sent.push({ frame, steps }),
+  });
+  ws.open();
+  await client.ask("move down");
+  const metadata = { turn: "1" };
+  const response = { metadata, status: "completed", id: "r1" };
+  const steps = [{ action: "scroll", effect: "none", dy: 200 }];
+  const call = {
+    type: "function_call",
+    status: "completed",
+    name: "desktop",
+    call_id: "a",
+    arguments: JSON.stringify({ steps }),
+  };
+  await client.receive({ type: "response.created", response });
+  await client.receive({
+    type: "response.output_item.done",
+    response_id: "r1",
+    item: call,
+  });
+  assert.deepEqual(sent, []);
+  await assert.rejects(
+    client.receive({
+      type: "response.done",
+      response: { ...response, output: [call, { ...call, call_id: "b" }] },
+    }),
+    /new screen/,
+  );
+  assert.deepEqual(sent, []);
+  await client.ask("move down");
+  await client.receive({
+    type: "response.done",
+    response: { metadata: { turn: "2" }, status: "completed", output: [call] },
+  });
+  assert.deepEqual(acted, []);
+  assert.deepEqual(sent, [{ frame: "data:image/jpeg;base64,AA==", steps }]);
+  client.close();
+});
+
+test("instructions name the folder record saves to on each system", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const file = require.resolve("../app/realtime");
+  const folder = (value) => {
+    Object.defineProperty(process, "platform", { value });
+    delete require.cache[file];
+    try {
+      return /record saves a WebM in (\w+)\./.exec(
+        require("../app/realtime").instructions,
+      )?.[1];
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      delete require.cache[file];
+    }
+  };
+  // The app saves to app.getPath("videos"), which is Movies on a Mac.
+  assert.equal(folder("darwin"), "Movies");
+  assert.equal(folder("win32"), "Videos");
+  assert.equal(folder("linux"), "Videos");
 });

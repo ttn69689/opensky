@@ -96,11 +96,12 @@ for (const key of [
   test("find Chrome outside PATH via " + key, async () => {
     const root = key === "LOCALAPPDATA" ? "D:\\Profile" : "C:\\Program Files";
     const file = root + "\\Google\\Chrome\\Application\\chrome.exe";
-    await openWindowsApp("chrome", {
+    const app = await openWindowsApp("chrome", {
       env: { [key]: root, PATH: "D:\\Tools" },
       exists: (candidate) => candidate === file,
       run: launch(file),
     });
+    assert.equal(app, "chrome.exe");
   });
 }
 
@@ -136,11 +137,14 @@ test("Edge, Office and VS Code use fixed executable paths with no arguments", as
     ["excel", "C:\\Program Files (x86)\\Microsoft Office\\Office16\\EXCEL.EXE"],
     ["vscode", "D:\\Profile\\Programs\\Microsoft VS Code\\Code.exe"],
   ])
-    await openWindowsApp(name, {
-      env,
-      exists: (path) => path === file,
-      run: launch(file),
-    });
+    assert.equal(
+      await openWindowsApp(name, {
+        env,
+        exists: (path) => path === file,
+        run: launch(file),
+      }),
+      file.split("\\").at(-1),
+    );
 });
 
 test("Store apps require registration and launch only by their fixed identifier", async () => {
@@ -150,12 +154,13 @@ test("Store apps require registration and launch only by their fixed identifier"
     ["teams", "MSTeams_8wekyb3d8bbwe!MSTeams"],
   ]) {
     const exists = (path) => path === explorer;
-    await openWindowsApp(name, {
+    const app = await openWindowsApp(name, {
       env,
       exists,
       installed: (family) => family === id.split("!")[0],
       run: launch(explorer, ["shell:AppsFolder\\" + id]),
     });
+    assert.equal(app, undefined);
     await assert.rejects(
       openWindowsApp(name, {
         env,
