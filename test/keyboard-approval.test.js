@@ -636,6 +636,41 @@ for (const platform of ["win32", "darwin", "linux"]) {
   );
 }
 
+test("Hyprland keeps native typing bound to the reviewed client between characters", async () => {
+  for (const changed of ["xwayland", "owner", "focus", "none"]) {
+    const desk = desktop("linux");
+    const focus = { pid: process.pid + 1, address: "0x12", xwayland: false };
+    const native = linux(
+      { HYPRLAND_INSTANCE_SIGNATURE: "test" },
+      async (file, args, text) => {
+        if (file === "hyprctl") {
+          assert.deepEqual(args, ["-j", "activewindow"]);
+          return JSON.stringify(focus);
+        }
+        assert.equal(file, "wtype");
+        desk.keys.push(text);
+        desk.frame++;
+        if (changed === "owner") focus.pid++;
+        if (changed === "focus") focus.address = "0x13";
+      },
+    );
+    desk.driver.type = native.type;
+    desk.driver.keyboardTarget = native.keyboardTarget;
+    desk.onReview = () => (focus.xwayland = changed === "xwayland");
+    const task = desk.act([type, press]);
+    if (changed === "none") {
+      await task;
+      assert.deepEqual(desk.keys, [...type.text, ["editor", "enter"]]);
+    } else {
+      await assert.rejects(
+        task,
+        changed === "xwayland" ? /Wayland/ : /target changed/,
+      );
+      assert.deepEqual(desk.keys, changed === "xwayland" ? [] : ["h"]);
+    }
+  }
+});
+
 test("Stop interrupts an X11 shortcut and releases its keys before the batch ends", async () => {
   const desk = desktop("linux");
   const started = Promise.withResolvers();

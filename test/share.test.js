@@ -151,6 +151,37 @@ test("a lone mismatched source is never the chosen display", () => {
   assert.equal(primarySource([source("screen:1:0", "7")], 42), null);
 });
 
+test("X11 can match Electron's 32-bit capture ID to the only active output", () => {
+  // Chromium combines the EDID manufacturer, product hash and XRandR output.
+  // The latter can lose a bit or two in Electron's JavaScript Number.
+  for (const manufacturer of [0x1234n, 0x4c2dn]) {
+    const id = (manufacturer << 40n) | (0x12345678n << 8n) | 0x43n;
+    const display = { id: Number(id) };
+    const screen = {
+      getPrimaryDisplay: () => display,
+      getAllDisplays: () => [display],
+    };
+    const compact = String(BigInt.asUintN(32, id));
+    const monitor = source("screen:315:0", compact);
+    const work = new WorkScreen(screen, { x11: true });
+    assert.equal(work.source([monitor]), monitor);
+    assert.equal(new WorkScreen(screen).source([monitor]), null);
+    for (const other of [
+      source("screen:315:0", String(Number(compact) + 256)),
+      source("screen:315:0", "0" + compact),
+      source("window:315:0", compact),
+      source("screen:315:0", Number(compact)),
+      source("screen:315:0", "4294967296"),
+    ])
+      assert.equal(work.source([other]), null);
+    assert.equal(work.source([monitor, monitor]), null);
+    screen.getAllDisplays = () => [display, { id: 7 }];
+    assert.equal(work.source([monitor]), null);
+    screen.getAllDisplays = () => [{ id: 7 }];
+    assert.equal(work.source([monitor]), null);
+  }
+});
+
 test("speaking while the share opens doesn't cancel it, but Stop does", async () => {
   const slow = later();
   const answers = [];

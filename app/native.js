@@ -140,6 +140,7 @@ function windows() {
   const strokes = countStrokes(held);
   const metric = lib.func("int GetSystemMetrics(int)");
   const clip = lib.func("int ClipCursor(const void *)");
+  let pinned = false;
   const affinity = lib.func(
     "int GetWindowDisplayAffinity(void *, _Out_ uint32_t *)",
   );
@@ -246,14 +247,25 @@ function windows() {
     pin({ x, y }) {
       const area = Buffer.alloc(16);
       [x, y, x + 1, y + 1].forEach((v, i) => area.writeInt32LE(v, i * 4));
-      clip(area);
+      if (!clip(area)) throw Error("Paused · The target changed. Ask again.");
+      pinned = true;
     },
-    unpin: () => clip(null),
+    unpin() {
+      if (pinned) clip(null);
+      pinned = false;
+    },
     // The click also carries its own position.
     click(p, button, count) {
       const flag = button === "right" ? 8 : 2;
       const area = [76, 77, 78, 79].map((index) => metric(index));
       const events = windowsClick(p, area, flag, count);
+      // Confirm the actual borrowed pixel after the final asynchronous check.
+      // A local command at the person's own pointer never borrows it.
+      if (pinned) {
+        const at = this.cursorPixels();
+        if (at.x !== p.x || at.y !== p.y)
+          throw Error("Paused · The target changed. Ask again.");
+      }
       const size = events.length / 40;
       if (send(size, events, 40) !== size)
         throw Error("Windows blocked input to this window.");

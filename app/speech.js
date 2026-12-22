@@ -1,3 +1,5 @@
+const { canPreviewSpeech } = require("./local-services");
+
 // The renderer sends 20 ms mono PCM16 blocks at the provider’s native rate.
 function wave(data, rate = 24000) {
   const h = Buffer.alloc(44);
@@ -16,9 +18,17 @@ function wave(data, rate = 24000) {
   return "data:audio/wav;base64," + Buffer.concat([h, data]).toString("base64");
 }
 function isLoud(data) {
+  return loudBlock(data, false);
+}
+function loudBlock(data, limitPeaks) {
+  // A single hit on a key can carry more energy than a whole vowel.
+  // Cap only its contribution to onset detection, never the recorded audio.
+  const threshold = 380;
+  const ceiling = limitPeaks ? (4 * threshold) ** 2 : Infinity;
   let power = 0;
-  for (let i = 0; i < data.length; i += 2) power += data.readInt16LE(i) ** 2;
-  return power > (data.length / 2) * 380 ** 2;
+  for (let i = 0; i < data.length; i += 2)
+    power += Math.min(data.readInt16LE(i) ** 2, ceiling);
+  return power > (data.length / 2) * threshold ** 2;
 }
 function noTranscript(client) {
   // Clear any provisional words so they don't look like an accepted command.
@@ -32,6 +42,7 @@ function noTranscript(client) {
 // for the beginning of the next word to register.
 const thinkingBlocks = 60;
 const onsetBlocks = 4;
+const previewBlocks = 15;
 class Speech {
   constructor(start, submit, prepare, rate = 24000) {
     this.rate = rate;
@@ -56,11 +67,21 @@ class Speech {
     this.pending = null;
   }
   discardPartial() {
-    this.partialRequest?.controller.abort();
+    if (!this.partialRequest) return;
+    // Cancelling the response doesn't guarantee the server stopped working.
+    // Give the rest of this utterance to the final transcript.
+    this.skipPreviews = true;
+    this.partialRequest.controller.abort();
     this.partialRequest = null;
   }
   startPartial() {
-    if (!this.onPartial || this.parts.length < 12 || this.parts.length > 150)
+    if (
+      !this.onPartial ||
+      this.skipPreviews ||
+      this.parts.length < 12 ||
+      this.parts.length > 150 ||
+      !canPreviewSpeech(previewBlocks * 20)
+    )
       return;
     const controller = new AbortController();
     const request = { controller };
@@ -152,6 +173,7 @@ class Speech {
     this.discardTranscript();
     this.discardPartial();
     this.partialBlocks = 0;
+    this.skipPreviews = false;
     this.attempts = 0;
     this.parts = [];
     this.loud = 0;
@@ -161,7 +183,7 @@ class Speech {
   push(bytes) {
     const data = Buffer.from(bytes);
     if (data.length !== this.rate / 25) return;
-    const loud = isLoud(data);
+    const loud = loudBlock(data, !this.active && !!this.recognize);
     this.parts.push(data);
     if (!this.active) {
       if (this.parts.length > 14) this.parts.shift();
@@ -189,7 +211,7 @@ class Speech {
       if (!loud) this.discardPartial();
       if (talking && !this.partialRequest) {
         this.partialBlocks++;
-        if (this.partialBlocks >= 15) {
+        if (this.partialBlocks >= previewBlocks) {
           this.partialBlocks = 0;
           this.startPartial();
         }

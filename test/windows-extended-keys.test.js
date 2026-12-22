@@ -5,15 +5,20 @@ const assert = require("node:assert/strict");
 // in its own process, so the platform override stays here.
 Object.defineProperty(process, "platform", { value: "win32" });
 const sent = [];
-const geometry = {};
+const geometry = {
+  GetSystemMetrics: (index) => [-2560, -720, 4480, 2160][index - 76],
+  ClipCursor: () => 1,
+};
 const user32 = {
   func: (signature) =>
-    /GetCursorPos|MonitorFromRect|GetMonitorInfoW/.test(signature)
+    /GetCursorPos|MonitorFromRect|GetMonitorInfoW|GetSystemMetrics|ClipCursor/.test(
+      signature,
+    )
       ? (...args) => geometry[signature.match(/\w+(?=\()/)[0]](...args)
       : signature.includes("SendInput")
         ? (count, input) => {
             sent.push(Buffer.from(input));
-            return count;
+            return geometry.sent ?? count;
           }
         : () => 1,
 };
@@ -29,6 +34,75 @@ const events = () =>
   sent
     .splice(0)
     .map((b) => ({ vk: b.readUInt16LE(8), flags: b.readUInt32LE(12) }));
+
+test("Windows input failure hands back control without assuming the app is elevated", (t) => {
+  const { trouble } = require("../app/trouble");
+  t.after(() => {
+    delete geometry.sent;
+    sent.length = 0;
+  });
+  for (const [count, act] of [
+    [0, () => driver.press("enter")],
+    [1, () => driver.click({ x: 1, y: 1 }, "left", 1)],
+  ]) {
+    geometry.sent = count;
+    assert.throws(act, (error) => {
+      const page = trouble(error.message, {
+        connection: "chatgpt",
+        platform: "win32",
+        tr: (text) => text,
+      });
+      assert.equal(page.title, "Windows blocked this step");
+      assert.match(page.text, /Check the result/);
+      assert.equal(page.left.act, "dismiss");
+      assert.equal(page.right.act, "carry");
+      return true;
+    });
+    assert.equal(sent.splice(0).length, 1);
+  }
+});
+
+test("a Windows click on a second display needs the borrowed pointer held on the target", (t) => {
+  const target = { x: -1280, y: -100 };
+  const clips = [];
+  let allowed = false;
+  t.mock.method(geometry, "ClipCursor", (area) => {
+    clips.push(area && [0, 4, 8, 12].map((i) => area.readInt32LE(i)));
+    return Number(allowed);
+  });
+  let actual = { x: 20, y: 40 };
+  geometry.GetCursorPos = (point) => {
+    point.writeInt32LE(actual.x);
+    point.writeInt32LE(actual.y, 4);
+    return 1;
+  };
+  const attempt = () => {
+    try {
+      driver.pin(target);
+      driver.click(target, "left", 1);
+    } finally {
+      driver.unpin();
+    }
+  };
+  assert.throws(attempt, /target changed/);
+  assert.equal(clips.length, 1);
+  allowed = true;
+  assert.throws(attempt, /target changed/);
+  assert.equal(sent.length, 0);
+  actual = target;
+  attempt();
+  assert.deepEqual(clips.slice(-2), [[-1280, -100, -1279, -99], null]);
+  assert.equal(sent.length, 1);
+  const event = sent.pop();
+  assert.equal(
+    Math.floor((event.readInt32LE(8) * 4480) / 65536) - 2560,
+    target.x,
+  );
+  assert.equal(
+    Math.floor((event.readInt32LE(12) * 2160) / 65536) - 720,
+    target.y,
+  );
+});
 
 test("the monitor and cursor use signed pixel coordinates and reject stale display bounds", () => {
   const estimate = { x: -2561, y: 0, width: 2561, height: 1440 };

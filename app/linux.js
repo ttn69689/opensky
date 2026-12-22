@@ -128,6 +128,12 @@ function linux(env = process.env, exec = run) {
     };
   }
   const hypr = Boolean(env.HYPRLAND_INSTANCE_SIGNATURE);
+  const x11 = Boolean(
+    env.DISPLAY &&
+    !hypr &&
+    !env.WAYLAND_DISPLAY &&
+    (!env.XDG_SESSION_TYPE || env.XDG_SESSION_TYPE === "x11"),
+  );
   function supported() {
     if (!hypr && env.WAYLAND_DISPLAY)
       throw Error("Input requires GNOME, Hyprland or an X11 session.");
@@ -137,51 +143,68 @@ function linux(env = process.env, exec = run) {
     if (output.toString().trim() !== "ok")
       throw Error("Hyprland rejected the action. Check your Hyprland version.");
   }
+  async function hyprWindow(signal) {
+    const data = await exec(
+      "hyprctl",
+      ["-j", "activewindow"],
+      undefined,
+      signal,
+    );
+    signal?.throwIfAborted();
+    let window;
+    try {
+      window = JSON.parse(data);
+    } catch {
+      // A parse error may include the title of a private document.
+      return null;
+    }
+    const { pid, address, xwayland } = window ?? {};
+    return Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      typeof address === "string" &&
+      /^0x[1-9a-f][0-9a-f]{0,15}$/i.test(address)
+      ? { pid, address, xwayland }
+      : null;
+  }
+  function target(window) {
+    return window && window.pid !== process.pid
+      ? window.pid + ":" + window.address
+      : null;
+  }
+  async function x11Focus(signal) {
+    // Ask X for the actual input focus. A window manager's active window
+    // can lag behind it, and the focused child may have no WM_CLASS.
+    const id = (
+      await exec("xdotool", ["getwindowfocus", "-f"], undefined, signal)
+    )
+      .toString()
+      .trim();
+    // X11 reserves None (0) and PointerRoot (1) for non-window focus.
+    return /^[1-9]\d{0,9}$/.test(id) &&
+      Number(id) > 1 &&
+      Number(id) <= 0xffffffff
+      ? id
+      : null;
+  }
   return {
     hypr,
+    x11,
     wayland: waylandCommands(env, exec),
     launch,
     typing: () => false,
-    // Ask X for the actual input focus. A window manager's active window
-    // can lag behind it, and the focused child may have no WM_CLASS.
-    keyboardTarget:
-      env.WAYLAND_DISPLAY || hypr
+    keyboardTarget: hypr
+      ? async (signal) => target(await hyprWindow(signal))
+      : env.WAYLAND_DISPLAY
         ? undefined
-        : async (signal) => {
-            const id = (
-              await exec("xdotool", ["getwindowfocus", "-f"], undefined, signal)
-            )
-              .toString()
-              .trim();
-            // X11 reserves None (0) and PointerRoot (1) for non-window focus.
-            return /^[1-9]\d{0,9}$/.test(id) &&
-              Number(id) > 1 &&
-              Number(id) <= 0xffffffff
-              ? id
-              : null;
-          },
+        : x11Focus,
+    // Electron's X11 shortcut can't reach a native Wayland client.
+    approvalKeys: hypr
+      ? async (signal) => (await hyprWindow(signal))?.xwayland === true
+      : undefined,
     async activeWindow(signal) {
       if (!hypr) return null;
-      const data = await exec(
-        "hyprctl",
-        ["-j", "activewindow"],
-        undefined,
-        signal,
-      );
-      let window;
-      try {
-        window = JSON.parse(data);
-      } catch {
-        // A parse error may include the title of a private document.
-        return null;
-      }
-      const { pid, address } = window ?? {};
-      return Number.isSafeInteger(pid) &&
-        pid > 0 &&
-        typeof address === "string" &&
-        /^0x[1-9a-f][0-9a-f]{0,15}$/i.test(address)
-        ? { pid, address }
-        : null;
+      const window = await hyprWindow(signal);
+      return window && { pid: window.pid, address: window.address };
     },
     async release(signal) {
       if (hypr)
@@ -193,9 +216,19 @@ function linux(env = process.env, exec = run) {
         throw Error("Cannot read the Hyprland pointer.");
       return { x, y };
     },
-    async monitor() {
-      const monitors = JSON.parse(await exec("hyprctl", ["-j", "monitors"]));
-      if (monitors.length !== 1)
+    async monitor(signal) {
+      const data = await exec("hyprctl", ["-j", "monitors"], undefined, signal);
+      let monitors;
+      try {
+        monitors = JSON.parse(data);
+      } catch {
+        throw Error("Cannot read the Wayland session.");
+      }
+      if (
+        !Array.isArray(monitors) ||
+        monitors.length !== 1 ||
+        !monitors[0]?.name
+      )
         throw Error(
           "Hyprland control currently requires a single active output.",
         );
@@ -209,8 +242,13 @@ function linux(env = process.env, exec = run) {
         height: Math.round((rotated ? width : height) / scale),
       };
     },
-    async screenshot(output) {
-      return exec("grim", ["-o", output, "-t", "png", "-l", "1", "-"]);
+    async screenshot(output, signal) {
+      return exec(
+        "grim",
+        ["-o", output, "-t", "png", "-l", "1", "-"],
+        undefined,
+        signal,
+      );
     },
     async move({ x, y }) {
       supported();
@@ -281,10 +319,26 @@ function linux(env = process.env, exec = run) {
         throw error;
       }
     },
-    async type(text, signal) {
+    async type(text, signal, expected, check) {
       supported();
-      if (hypr) await exec("wtype", ["-"], text, signal);
-      else {
+      signal?.throwIfAborted();
+      if (hypr) {
+        const window = await hyprWindow(signal);
+        const current = target(window);
+        if (
+          !current ||
+          (expected && expected !== current) ||
+          typeof window.xwayland !== "boolean"
+        )
+          throw Error("Paused · The target changed. Ask again.");
+        // wtype's temporary keyboard layout can produce unrelated characters
+        // in XWayland. Never redirect the text to another display or clipboard.
+        if (window.xwayland)
+          throw Error("Paused · Open the app in Wayland mode to type.");
+        if (check) await check();
+        signal?.throwIfAborted();
+        await exec("wtype", ["-"], text, signal);
+      } else {
         // xdotool temporarily maps characters outside the keyboard layout.
         // Give the receiving app time to read the key before it is unmapped.
         await exec(

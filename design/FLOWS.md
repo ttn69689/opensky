@@ -41,7 +41,7 @@ Nothing is asked for, installed or sent on this screen.
 | They press **Don’t Allow** | macOS won’t ask twice. Opensky says so and opens the exact page | `off-mic`, `off-mic-settings` |
 | They turn it on there | Opensky notices within a second and continues by itself | `voice-try` |
 | They choose **Continue without voice** or **Type instead** | Setup carries on, and every later step says “type” instead of “say” | `ai` |
-| They’re on Linux | Opensky says voice needs a guide for now, and offers typing | `linux-voice` |
+| They’re on Linux | Opensky checks for local Whisper. When it’s ready, they can turn on the microphone. Otherwise they can open the guide or type. Coming back from the guide checks again | `linux-voice`, `mic` |
 | Nothing is heard for 8 seconds | The sentence under the heading suggests checking the right microphone is selected. **Skip** stays | `voice-try` |
 
 ### 3. Choose your AI
@@ -164,15 +164,16 @@ Stop works from every state and goes straight to Idle.
 
 | State | Starts when | Ends when | Screen |
 | --- | --- | --- | --- |
-| Idle | It opens and listening is off, or Stop was pressed | The shortcut or Escape hides it | `bar` |
-| Typing | Someone points at it or types | They press Return or Escape | `bar-typing` |
+| Idle | It opens and listening is off, or Stop was pressed. Pointing at it reveals Settings without moving the microphone | The shortcut or Escape hides it | `bar` |
+| Typing | Someone types | They press Return or Escape | `bar-typing` |
 | Listening | The bar opens, or the microphone is pressed. Never in the tray or at login | They stop talking for a moment, or start typing | `bar-listening` |
 | Didn’t catch that | Nothing useful was heard | They press the microphone or type | `bar-missed` |
-| Working | There’s something to do | It finishes, asks or is stopped | `bar-working`, `bar-pointer` |
+| Working | There’s something to do. The bar steps aside for the picture and brings Stop back during longer waits | It finishes, asks or is stopped | `bar-working`, `bar-pointer` |
 | Paused | The person opens the bar or uses an input the task needs. On Mac and Windows a voice request can keep reading, pointing or pressing a verified button while they type elsewhere | **Carry on** or Stop, or they type or open the bar again | `bar-paused` |
 | Recording | They asked to record | Time’s up or Stop | `bar-recording` |
 | Done | It worked and there’s nothing to say | After 2 seconds | `bar-done` |
 | Reply | There’s an answer | They ask again or choose **Close** to clear the finished reply and hide the bar | `bar-reply`, `bar-long` |
+| Learn a workflow | They type `learn workflow` with a name. The bar shows the step count and Stop. | `review workflow` shows the proposed steps below an editable command. Enter saves it. An invalid edit stays in the bar. Stop, Escape or `cancel workflow` discards it. | `bar-typing`, `bar-reply`, `bar-done` |
 
 ### Asking first
 
@@ -186,7 +187,7 @@ Stop works from every state and goes straight to Idle.
 | Pay, order or book | Yes, and not by voice | The amount first, then who and from what | `ask-pay` |
 | Record the screen | Yes | How long, and that there’s no sound | `ask-record` |
 | Type words for someone else to read | Yes, or always with “Every click and keystroke” | The exact words and where | `ask-type` |
-| Replace a named field or click a control in the separate browser | Always, by hand | Site and field with the replacement text, or site and control with a local preview. Cancel keeps the page unchanged. A changed target returns to the bar. | `ask-type`, `ask-click`, `bar-reply` |
+| Replace text, choose an option or click a control in the separate browser | Always, by hand | Site, control and any named group with the replacement text, chosen option or a local click preview. Cancel leaves the page alone. A changed target or unconfirmed result returns to the bar. | `ask-type`, `ask-click`, `bar-reply` |
 
 | Answer | Then | Screen |
 | --- | --- | --- |
@@ -226,7 +227,9 @@ flowchart LR
   settings --> settings-ai --> settings-switch
   settings --> settings-voice --> settings-language
   settings --> settings-ask
-  settings --> settings-access
+  settings --> settings-access --> settings-checks
+  settings-checks --> settings-checks-off
+  settings-more --> settings-window
   settings --> settings-shortcut --> settings-shortcut-record
   settings --> settings-more --> settings-commands
   settings-more --> settings-instructions
@@ -243,7 +246,8 @@ Settings opens inside the bar, one page at a time. The × on every page closes i
 | Voice | On or off, language, listen when opened. With ChatGPT, whether speech becomes text on this computer. With any other AI, one line says who hears you | `settings-voice`, `settings-voice-chatgpt`, `settings-voice-google` |
 | Language | Automatic, recent ones, search | `settings-language` |
 | Ask before | Only when it matters, every click and keystroke, never | `settings-ask`, `settings-ask-never` |
-| Access | Each permission, and one test for all of them | `settings-access` |
+| Access | Check my computer runs local checks without sending input. Back returns to permissions. Closing before the test starts skips it. A failed check has help and Check again | `settings-access`, `settings-checks`, `settings-checks-off` |
+| One window only | In More, turn on the restriction. Focus the window, open the bar with the shortcut and type “use this window”. A missing or changed window blocks sharing and input. Turn off the switch to return to screen sharing | `settings-window` |
 | Shortcut | The keys. Press new ones to change them | `settings-shortcut`, `settings-shortcut-record`, `settings-shortcut-taken` |
 | More | Phrases, instructions, slower mouse, updates, setup. Mac and Windows offer a screen choice when multiple displays are connected. Switching screens ends the session. Linux also offers mouse sensitivity | `settings-more` |
 | What you can say | Commands that skip the AI | `settings-commands` |
@@ -262,7 +266,7 @@ Each of these says what happened, what still works and the next step. None of th
 | The plan’s limit was reached | **Use another AI** | `off-limit` |
 | ChatGPT signed them out | **Sign in** | `off-signed-out` |
 | Their server stopped answering | **Try again** or **Use another AI** | `off-server` |
-| Opensky couldn’t confirm a click | Stops to avoid a second click. **Look again** | `off-unsure` |
+| Opensky couldn’t confirm an action | Gives help for the last step. **Look again** checks a model result without sending input. Local commands only offer dismissal | `off-unsure` |
 | Windows protects the window | They do one step, then **Carry on** | `off-protected` |
 
 After any of these, the original request is kept, so nobody has to say it again.

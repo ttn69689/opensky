@@ -78,7 +78,8 @@ function loadBar(options = {}) {
     document: {
       getElementById: get,
       querySelector: () => null,
-      createElement: (tag) => element(tag),
+      createElement: (tag) =>
+        tag === "video" && options.video ? options.video : element(tag),
     },
     screen: options.screen || { availHeight: 900 },
     getComputedStyle: () => ({ font: "14px sans-serif" }),
@@ -226,6 +227,56 @@ test("long pages follow the available height even while already open", async () 
   get("bar").classList.toggle("paged", true);
   screen.dispatchEvent(new Event("change"));
   assert.equal(room(), "1392px");
+});
+
+test("workflow review stays editable until the user submits or discards", async () => {
+  const { active, get, key, processors, sent, submit, ui } = loadBar();
+  const prompt = get("prompt");
+  await ui("lesson", { count: 0 });
+  assert.match(prompt.placeholder, /Learning · 0\/8/);
+  assert.equal(get("stop").hidden, false);
+  assert.equal(get("go").hidden, true);
+  await submit();
+  await ui("listen");
+  assert.equal(processors.length, 0);
+  prompt.value = "scroll down";
+  await submit();
+  assert.equal(prompt.value, "");
+  await ui("lesson", { count: 1 });
+  assert.match(prompt.placeholder, /Learning · 1\/8/);
+  const draft = 'save workflow travel ["scroll down 600"]';
+  await ui("end", { kind: "reply", text: "Review the steps" });
+  await ui("lesson", { editor: 2, draft });
+  assert.equal(active(), prompt);
+  assert.equal(prompt.value, draft);
+  assert.equal(get("go").title, "Send");
+  assert.equal(get("stop").hidden, false);
+  let prevented = false;
+  key({
+    key: "Enter",
+    target: prompt,
+    repeat: true,
+    preventDefault: () => (prevented = true),
+  });
+  assert(prevented);
+  assert.deepEqual(sent, [["command", "scroll down"]]);
+  prompt.value = "x";
+  prompt.oninput();
+  await submit();
+  assert.deepEqual(sent, [
+    ["command", "scroll down"],
+    ["command", "x", 2],
+  ]);
+  await ui("end", { kind: "reply", text: "Check your steps" });
+  assert.equal(prompt.value, "x");
+  key({ key: "Escape" });
+  assert.deepEqual(sent.at(-1), ["stop"]);
+  await ui("lesson", null);
+  assert.equal(prompt.value, "");
+  assert.equal(get("sheet").hidden, true);
+  assert.equal(get("stop").hidden, true);
+  assert.equal(get("go").title, "Start listening");
+  assert.equal(processors.length, 0);
 });
 
 for (const [id, name] of [
@@ -664,6 +715,168 @@ function screenStream(name) {
   };
 }
 
+// A new JPEG can still contain an earlier video presentation.
+async function movingMonitor(t, { surface = "monitor", advance = 20 } = {}) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const stream = screenStream("scroll");
+  Object.assign(stream.track, {
+    readyState: "live",
+    getSettings: () => ({ displaySurface: surface }),
+  });
+  let count = 1,
+    callback;
+  const video = {
+    async play() {},
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: count }),
+    requestVideoFrameCallback(fn) {
+      callback = fn;
+      return 1;
+    },
+    cancelVideoFrameCallback() {
+      callback = null;
+    },
+  };
+  const { ui, sent } = loadBar({
+    video,
+    platform: "win32",
+    getDisplayMedia: async () => stream,
+  });
+  const frame = (id, arg = "request") =>
+    ui("media", { id, kind: "frame", arg });
+  await frame(1, "listening");
+  t.mock.timers.tick(1000);
+  count += advance;
+  await frame(2, "listening");
+  assert.deepEqual(sent.splice(0), [
+    ["result", 1, "scroll"],
+    ["result", 2, "scroll"],
+  ]);
+  return {
+    frame,
+    ui,
+    sent,
+    stream,
+    video,
+    get callback() {
+      return callback;
+    },
+  };
+}
+
+test("the first Live request after a scroll can see a badge behind a queued frame", async (t) => {
+  const monitor = await movingMonitor(t);
+  const { frame, ui, sent, stream } = monitor;
+  await ui("cancel"); // Speech onset keeps the live share.
+  const read = frame(3);
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, []);
+  monitor.callback(); // The first presentation still shows the scroll.
+  assert.deepEqual(sent, []);
+  stream.name = "badge";
+  monitor.callback();
+  await read;
+  assert.deepEqual(sent.pop(), ["result", 3, "badge"]);
+  assert.equal(monitor.callback, null);
+  await frame(4);
+  assert.deepEqual(sent.pop(), ["result", 4, "badge"]);
+});
+
+test("a retired video callback cannot block a post-scroll reply", async (t) => {
+  const monitor = await movingMonitor(t);
+  monitor.video.cancelVideoFrameCallback = () => {
+    throw Error("Callback already gone");
+  };
+  const read = monitor.frame(3);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(120);
+  await read;
+  assert.deepEqual(monitor.sent, [["result", 3, "scroll"]]);
+  monitor.callback();
+  assert.equal(monitor.sent.length, 1);
+});
+
+test("a window-only request rejects a monitor before joining a post-scroll wait", async (t) => {
+  const monitor = await movingMonitor(t);
+  const pending = monitor.frame(3);
+  await new Promise(setImmediate);
+  const late = monitor.callback;
+  assert.equal(typeof late, "function");
+  const restricted = monitor.ui("media", {
+    id: 4,
+    kind: "frame",
+    arg: "request",
+    windowOnly: true,
+  });
+  await new Promise(setImmediate);
+  assert.equal(monitor.callback, null);
+  late();
+  await Promise.all([pending, restricted]);
+  assert.equal(monitor.stream.track.stops, 1);
+  assert.equal(monitor.sent.length, 2);
+  const [old, current] = monitor.sent.sort((a, b) => a[1] - b[1]);
+  assert.deepEqual(old, ["result", 3, null, "Cancelled"]);
+  assert.deepEqual(current.slice(0, 3), ["result", 4, null]);
+  assert.match(current[3], /use this window/);
+});
+
+test("a still monitor with no more presentations draws at 120 ms", async (t) => {
+  const monitor = await movingMonitor(t);
+  const { frame, sent, stream } = monitor;
+  const read = frame(3);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(119);
+  assert.deepEqual(sent, []);
+  stream.name = "settled";
+  t.mock.timers.tick(1);
+  await read;
+  assert.deepEqual(sent, [["result", 3, "settled"]]);
+  assert.equal(monitor.callback, null);
+});
+
+for (const action of ["cancel", "release", "reset", "replace", "mute"]) {
+  test(action + " prevents delivery during a post-scroll wait", async (t) => {
+    const monitor = await movingMonitor(t);
+    const { frame, ui, sent, stream } = monitor;
+    const reads = [frame(3), frame(4)];
+    await new Promise(setImmediate);
+    const late = monitor.callback;
+    if (action === "replace")
+      stream.getVideoTracks = () => [{ ...stream.track }];
+    else if (action === "mute") stream.track.muted = true;
+    else await ui(action);
+    t.mock.timers.tick(120);
+    await Promise.all(reads);
+    late();
+    assert.deepEqual(
+      sent,
+      [3, 4].map((id) => ["result", id, null, "Cancelled"]),
+    );
+    assert.equal(monitor.callback, null);
+  });
+}
+
+for (const [label, options, prepare] of [
+  ["quiet capture", { advance: 1 }],
+  ["window capture", { surface: "window" }],
+  ["expired hint", {}, (h, t) => t.mock.timers.tick(1501)],
+  [
+    "missing callbacks",
+    {},
+    (h) => {
+      h.video.requestVideoFrameCallback = undefined;
+    },
+  ],
+  ["ordinary capture", {}, (h) => h.frame(3, "ordinary")],
+]) {
+  test(label + " does not wait for a presentation", async (t) => {
+    const h = await movingMonitor(t, options);
+    await prepare?.(h, t);
+    await h.frame(4);
+    assert.deepEqual(h.sent.pop(), ["result", 4, "scroll"]);
+    assert.equal(h.callback, undefined);
+  });
+}
+
 test("a new frame never waits for a cancelled screen open", async () => {
   for (const reject of [true, false]) {
     const pending = Promise.withResolvers();
@@ -941,4 +1154,48 @@ test("the bar takes a new request after someone took over", async () => {
   heard.key({ key: "h", target: {}, preventDefault() {} });
   assert.equal(heard.get("prompt").value, "h");
   assert.deepEqual(heard.sent, [["stop"]]);
+});
+
+test("one-window requests discard a screen track or an unidentifiable stream before drawing", async () => {
+  for (const kind of ["window", "monitor", "browser", undefined]) {
+    const stream = screenStream("private pixels");
+    if (kind) stream.track.getSettings = () => ({ displaySurface: kind });
+    const { ui, sent } = loadBar({ getDisplayMedia: async () => stream });
+    await ui("media", { id: 12, kind: "frame", windowOnly: true });
+    if (kind === "window") {
+      assert.deepEqual(sent, [["result", 12, "private pixels"]]);
+      assert.equal(stream.track.stops, 0);
+    } else {
+      assert.equal(sent[0][2], null);
+      assert.match(sent[0][3], /use this window/);
+      assert.equal(stream.track.stops, 1);
+    }
+    await ui("reset");
+    assert.equal(stream.track.stops, 1);
+  }
+});
+
+test("pointing at the bar shows Settings without moving the microphone", async () => {
+  const { get, ui } = loadBar();
+  const bar = get("bar");
+  await ui("reset");
+  assert.equal(bar.style.width, "240px");
+  assert.equal(bar.classList.contains("wide"), false);
+  // The bar grows from its center, so any change in width would move the
+  // microphone at its right edge away from the pointer.
+  bar.onmouseenter();
+  assert.equal(bar.classList.contains("wide"), true);
+  assert.equal(bar.style.width, "240px");
+  bar.onmouseleave();
+  assert.equal(bar.classList.contains("wide"), false);
+  assert.equal(bar.style.width, "240px");
+  // The keyboard reveals it the same way.
+  get("gear").onfocus();
+  assert.equal(bar.classList.contains("wide"), true);
+  assert.equal(bar.style.width, "240px");
+  get("gear").onblur();
+  // Typing still makes room for the words.
+  get("prompt").value = "scroll down";
+  get("prompt").oninput();
+  assert.equal(bar.style.width, "320px");
 });

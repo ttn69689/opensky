@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { WhisperServer, files } = require("../app/whisper");
+const LocalVision = require("../app/local-vision");
 const {
   ready,
   transcribe,
@@ -68,6 +69,56 @@ test("the packaged server is private to Opensky and starts once", async () => {
     new URL(await other.server.start()).pathname,
     new URL(a).pathname,
   );
+});
+
+test("a slow packaged Whisper skips previews and still runs the final command", async (t) => {
+  t.after(() => usePackagedWhisper(null));
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { server } = fixture({
+    request: async (url) => {
+      if (url.endsWith("/inference")) now += 500;
+      return healthy(url);
+    },
+  });
+  usePackagedWhisper(server);
+  let calls = 0;
+  const actions = [];
+  const client = new LocalVision(
+    null,
+    {
+      partial() {},
+      arm() {},
+      cancel() {},
+      status() {},
+      done() {},
+      act: async (steps) => void actions.push(...steps),
+      error: assert.fail,
+      frame: assert.fail,
+    },
+    (url) => {
+      assert.equal(url, server.url + "/inference");
+      calls++;
+      return healthy(url);
+    },
+  );
+  t.after(() => {
+    client.close();
+    server.close();
+  });
+  await client.voiceReady();
+  for (let i = 0; i < 20; i++) client.audio(Buffer.alloc(640, 20));
+  await new Promise(setImmediate);
+  assert.equal(calls, 0);
+  for (let i = 0; i < 13; i++) client.audio(Buffer.alloc(640));
+  await new Promise(setImmediate);
+  assert.equal(calls, 1);
+  assert.deepEqual(actions, [{ action: "scroll", dy: 600 }]);
+  // The completed command was fast, so a new utterance can show a preview.
+  for (let i = 0; i < 20; i++) client.audio(Buffer.alloc(640, 20));
+  await new Promise(setImmediate);
+  assert.equal(calls, 2);
+  assert.equal(actions.length, 1);
 });
 
 test("a processor without AVX moves to the compatible build and stays there", async () => {

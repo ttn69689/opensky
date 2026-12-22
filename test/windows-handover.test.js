@@ -290,6 +290,12 @@ function desktop(t, { locale = "en", gap = 8, access } = {}) {
           visibility = new Visibility(bar);
           return connect();
         },
+        liveVideo() {
+          live = null;
+          config.provider = "gemini";
+          providerEnv.GEMINI_API_KEY = "synthetic";
+          return connect();
+        },
         barFocused: () => barFocused(),
         barTyped: (input) => barTyped(input),
         set busy(value) { busy = value; },
@@ -300,6 +306,7 @@ function desktop(t, { locale = "en", gap = 8, access } = {}) {
       "process",
       "state",
       "setTimeout",
+      "clearTimeout",
       "setInterval",
       "clearInterval",
     ],
@@ -309,7 +316,13 @@ function desktop(t, { locale = "en", gap = 8, access } = {}) {
     (name) => mocks[name] ?? load(name),
     { platform: "win32", env: {}, argv: [] },
     Object.assign(state, { bar, locale }),
-    () => {},
+    (run, ms) => {
+      if (ms !== 600) return;
+      const timer = {};
+      state.later(ms, () => !timer.over && run());
+      return timer;
+    },
+    (timer) => timer && (timer.over = true),
     (tick, ms) => {
       const timer = {};
       // The slow ones only run when a test says so.
@@ -331,6 +344,24 @@ function submit(desk, text, { hold = 90, keys = [ENTER] } = {}) {
   return desk.api.run(text);
 }
 const ends = (desk) => desk.ended.map(({ kind }) => kind);
+
+test("Windows distinguishes listening from a Live request on the same screen stream", async (t) => {
+  const desk = desktop(t);
+  const phases = [];
+  desk.picture = ({ kind, arg }) => {
+    phases.push([kind, arg]);
+    return "data:image/jpeg;base64,YWJj";
+  };
+  const client = desk.api.liveVideo();
+  await client.frame(true, false);
+  await client.frame(true, true);
+  await client.frame(false, true);
+  assert.deepEqual(phases, [
+    ["frame", "listening"],
+    ["frame", "request"],
+    ["frame", undefined],
+  ]);
+});
 
 test("a paused local lookup cannot start a new AI request", async (t) => {
   const text = "point to Save";
@@ -668,6 +699,23 @@ test("selecting either extended Windows display allows the first local launch at
   }
 });
 
+test("a focus pause identifies the selected screen without naming an unverified app", async (t) => {
+  for (const id of [1, 2]) {
+    const desk = extended(t, id);
+    desk.displays[id - 1].label = "Private monitor name";
+    desk.focused = () => null;
+    await submit(desk, "open Notepad");
+    const notice = desk.ended[0];
+    assert.equal(
+      notice.text,
+      "Click the window you want to use on " +
+        (id === 1 ? "Main screen" : "Screen 2") +
+        " (2048 × 1152), then choose Carry on.",
+    );
+    assert.deepEqual([...desk.sent, ...desk.opened], []);
+  }
+});
+
 test("Carry on can check focus again after a genuine off-screen pause", async (t) => {
   const desk = extended(t);
   const selected = desk.focused;
@@ -676,7 +724,10 @@ test("Carry on can check focus again after a genuine off-screen pause", async (t
     frame: { ...selected().frame, x: 0 },
   });
   await desk.api.command("zoom in");
-  assert.match(desk.ended[0].text, /window on the shared screen/);
+  assert.match(
+    desk.ended[0].text,
+    /window you want to use on Screen 2 \(2048 × 1152\)/,
+  );
   assert.deepEqual(desk.sent, []);
   desk.focused = selected;
   await desk.api.carry();
@@ -720,7 +771,10 @@ test("Windows startup cannot substitute for a verified target on the selected sc
         frame: { ...selected.frame, x: fail === "spanning" ? -500 : 0 },
       });
     await submit(desk, "open Notepad");
-    assert.match(desk.ended[0].text, /window on the shared screen/);
+    assert.match(
+      desk.ended[0].text,
+      /window you want to use on Screen 2 \(2048 × 1152\)/,
+    );
     assert.deepEqual([...desk.sent, ...desk.opened], []);
     assert.equal(desk.children.length, 2);
   }
@@ -736,7 +790,10 @@ test("a late Windows startup reply cannot release a timed-out command", async (t
   desk.onStartup = () => deadline.abort();
   desk.focused = () => assert.fail("read focus after the deadline");
   await submit(desk, "open Notepad");
-  assert.match(desk.ended[0].text, /window on the shared screen/);
+  assert.match(
+    desk.ended[0].text,
+    /window you want to use on Screen 2 \(2048 × 1152\)/,
+  );
   assert.deepEqual([...desk.sent, ...desk.opened], []);
   assert.equal(desk.children[1].killed, true);
 });
@@ -1722,6 +1779,40 @@ test("a slow local reply keeps Stop in reach and the bar out of later pictures",
   const { desk, reply } = await localReply(t, { question: true });
   await reply();
   assert.equal(desk.ended.at(-1).text, "The editor.");
+});
+
+test("a long wait after a foreground close-up brings Stop back without stealing focus", async (t) => {
+  const { desk, client } = await spokenRequest(t);
+  desk.picture = () => "desktop";
+  await client.frame();
+  assert.equal(desk.bar.isVisible(), false);
+  await desk.pass(600);
+  assert.equal(desk.bar.isVisible(), true);
+  await client.zoom({}, null, {
+    zoom: async () => {
+      assert.equal(desk.bar.isVisible(), false);
+    },
+  });
+  await desk.pass(600);
+  assert.equal(desk.bar.isVisible(), true);
+  assert.equal(desk.front, "editor");
+  desk.later(1, desk.api.stop);
+  await assert.rejects(client.act([click]), /Cancelled/);
+  assert.deepEqual(desk.sent, []);
+  assert.equal(desk.bar.isVisible(), true);
+});
+
+test("a slow local observation preserves an intervening click on the restored bar", async (t) => {
+  const { desk, client } = await spokenRequest(t);
+  desk.picture = () => "desktop";
+  await client.frame();
+  await desk.pass(600);
+  assert.equal(desk.bar.isVisible(), true);
+  desk.api.barFocused();
+  const beforeAction = client.showStop();
+  assert.equal(typeof beforeAction, "function");
+  await assert.rejects(beforeAction(), /You took control/);
+  assert.deepEqual(desk.sent, []);
 });
 
 test("a local reply can act once with the bar out of the way", async (t) => {

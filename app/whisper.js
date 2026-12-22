@@ -172,6 +172,7 @@ class WhisperServer extends PackagedServer {
       "silence.wav",
     );
     form.append("response_format", "json");
+    const started = performance.now();
     const res = await this.request(url + "/inference", {
       ...options,
       method: "POST",
@@ -179,6 +180,7 @@ class WhisperServer extends PackagedServer {
     });
     if (!res.ok) throw Error("Whisper returned " + res.status + ".");
     await res.arrayBuffer();
+    this.inferenceMs = performance.now() - started;
   }
 }
 module.exports = {

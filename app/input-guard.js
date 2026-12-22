@@ -93,7 +93,18 @@ function windowsTyping(held) {
 // Windows counts positions across all displays in 65,536 steps. Rounding up
 // lands on the same pixel when Windows rounds down.
 function windowsClick({ x, y }, [left, top, width, height], flag, count) {
-  const step = (value, size) => Math.ceil((value * 65536) / size);
+  const step = (value, size) => {
+    const encoded = Math.ceil((value * 65536) / size);
+    // The virtual desktop can change after the monitor was checked. Never
+    // send a point that Windows would clamp or round onto a different pixel.
+    if (
+      !(value >= 0 && value < size) ||
+      encoded >= 65536 ||
+      Math.floor((encoded * size) / 65536) !== value
+    )
+      throw Error("Display changed. Ask again.");
+    return encoded;
+  };
   const flags = [0xc001]; // Move, absolute, all displays.
   for (let i = 0; i < count; i++) flags.push(flag, flag * 2);
   const events = Buffer.alloc(flags.length * 40);

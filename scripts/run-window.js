@@ -4,7 +4,7 @@ const { mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { isGnomeWayland } = require("../app/gnome");
+const { usesX11Overlay } = require("../app/gnome");
 const name = process.argv[2];
 if (name === "windows-arrows" || name === "windows-readback")
   require("./windows-arrow-fixture").checkRunner(process);
@@ -14,10 +14,9 @@ const profile = mkdtempSync(join(tmpdir(), "opensky-window-test-"));
 try {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const flags =
-    process.platform === "linux" && isGnomeWayland(env)
-      ? ["--ozone-platform=x11"]
-      : [];
+  const flags = usesX11Overlay(env, process.platform)
+    ? ["--ozone-platform=x11"]
+    : [];
   const args = [...flags, join(__dirname, name + ".js"), profile];
   if (name === "desktop-bench-window" && process.argv[3])
     args.push(resolve(process.argv[3]));

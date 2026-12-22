@@ -100,6 +100,30 @@ require("../app/codex").Server = class {
   }
   close() {}
 };
+// While a turn is set, the custom connection looks at the screen, thinks
+// until the test answers, then waits once. Nothing leaves the computer.
+const thinking = { turn: null };
+{
+  const vercel = require("../app/vercel");
+  vercel.CustomGateway = class extends vercel.CustomGateway {
+    async ask(...args) {
+      const { turn } = thinking;
+      if (!turn) return super.ask(...args);
+      this.status("Thinking…");
+      if (!(await this.frame())) return turn.looked.reject(Error("No frame"));
+      turn.looked.resolve();
+      await turn.answer.promise;
+      try {
+        await this.act([{ action: "wait" }]);
+        turn.acted.resolve(turn.visible());
+        this.done("Waited");
+      } catch (error) {
+        turn.acted.resolve(error.message);
+        this.done(error.message);
+      }
+    }
+  };
+}
 // Keys are checked here without contacting any service.
 const keys = { refuse: "", seen: [] };
 Object.assign(require("../app/connections"), {
@@ -293,6 +317,16 @@ app
           (await bar.webContents.capturePage()).toPNG(),
         );
     }
+    await require("./smoke-diagnostics")({
+      bar,
+      driver,
+      open,
+      row,
+      run,
+      check,
+      access,
+      sample: sample[0],
+    });
     // With ChatGPT, people choose whether it hears them. Other AIs only say so.
     const choice = row("Turn speech into text");
     await open("voice");
@@ -657,13 +691,19 @@ app
         await type(0, "https://gateway.example.com/v1");
         await type(2, "my-vision-model");
         await type(1, "synthetic-old");
-        await setup('$("next").click()');
+        assert.equal(await setup('$("next").disabled'), false);
+        const oldTest = setup('$("next").onclick()');
         await until(() => answers.length === 1, "the first test");
         await type(1, "synthetic-new");
         answers[0](says("Red, blue"));
-        await wait(150);
+        await oldTest;
         assert.equal(await button(), "Connect");
         assert.equal(await tag(), "");
+        assert.equal(await setup('$("next").disabled'), false);
+        assert.equal(
+          await setup('view.querySelectorAll(".field")[2].value'),
+          "my-vision-model",
+        );
         // An answer that was cut off is not a pass either.
         await setup('$("next").click()');
         await until(() => answers.length === 2, "the second test");
@@ -1188,6 +1228,22 @@ app
           return Response.json({ status: "loading" });
         };
         await run('sky.invoke("set", "voice", true)');
+        await run('over = false; closeSheet(); show("idle")');
+        await check('innerWidth === 240 && !$("go").hidden');
+        // Check the actual hit target as Settings appears. The native window and
+        // the microphone must both stay put, including with reduced motion.
+        const micCenter = await run(`(() => {
+          const r = $("go").getBoundingClientRect();
+          panel.onmouseenter();
+          return r.x + r.width / 2;
+        })()`);
+        await check('$("gear").offsetWidth === 30');
+        assert.equal(bar.getBounds().width, 240);
+        await check(
+          `!$("go").hidden && $("go").contains(document.elementFromPoint(${micCenter}, 21))`,
+        );
+        await run("panel.onmouseleave()");
+        console.log("Pointing at the microphone keeps its click target");
         // A microphone that macOS turned off leads to its switch, not to Whisper.
         if (process.platform === "darwin") {
           await run("beginVoice()");
@@ -1409,6 +1465,49 @@ app
       bar.showInactive();
     }
     console.log("Screenshot clipboard item passed");
+    // The bar steps aside for the picture, then stays in sight with Stop while
+    // a cloud AI thinks. It steps aside again before acting, and clicking it
+    // in between takes over.
+    await run(
+      'sky.invoke("connect", { connection: "custom", model: "@org/vision+local", address: "https://gateway.example.com/team/v1" })',
+    );
+    try {
+      for (const takeover of [false, true]) {
+        const turn = (thinking.turn = {
+          looked: Promise.withResolvers(),
+          answer: Promise.withResolvers(),
+          acted: Promise.withResolvers(),
+          visible: () => bar.isVisible(),
+        });
+        await send("Is this page finished?");
+        await turn.looked.promise;
+        await until(() => bar.isVisible(), "the bar while the AI thinks");
+        assert(!bar.isFocused(), "The bar took the keyboard back");
+        await check('mode === "working" && !$("stop").hidden');
+        if (takeover) {
+          bar.focus();
+          await until(() => bar.isFocused(), "a click on the bar");
+        }
+        turn.answer.resolve();
+        if (takeover) {
+          assert.equal(await turn.acted.promise, "Paused · You took control");
+          await check('mode === "paused"');
+        } else {
+          assert.equal(await turn.acted.promise, false, "Acted in sight");
+          // A wait alone isn't an action, so the words come as a reply.
+          await check('$("sheet").dataset.kind === "reply"');
+        }
+        thinking.turn = null;
+        await run('sky.send("stop")');
+      }
+    } finally {
+      thinking.turn = null;
+      await run(
+        'sky.invoke("connect", { connection: "here", model: "qwen3-vl-2b" })',
+      );
+      bar.showInactive();
+    }
+    console.log("The bar stays in sight while a cloud AI thinks");
     const { patchMatches } = require("../app/controls/review");
     const image = (left) => {
       const width = 640,

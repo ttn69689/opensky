@@ -1,7 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 const { setImmediate: tick } = require("node:timers/promises");
 const { endpoint } = require("../app/local-services");
+const { isLoud } = require("../app/speech");
 const LocalVision = require("../app/local-vision");
 const { Vercel, CustomGateway } = require("../app/vercel");
 const { OpenRouter } = require("../app/openrouter");
@@ -43,6 +46,60 @@ function setup(Client, recognize, partial) {
   input(10, true);
   return { client, input, actions, signals, errors };
 }
+
+test("short impacts leave a pending local command alone, but speech interrupts it", async () => {
+  const late = Promise.withResolvers();
+  const { client, input, signals, actions } = setup(
+    LocalVision,
+    () => late.promise,
+  );
+  input(60);
+  await tick();
+  assert.equal(signals.length, 1);
+  // A loud one-millisecond peak in each 20 ms block used to be enough
+  // to start a new turn even though the rest of each block is quiet.
+  const impact = Buffer.alloc(640);
+  for (let i = 0; i < 16; i++)
+    impact.writeInt16LE(i % 2 ? 30000 : -30000, 2 * i);
+  // The timing benchmarks still measure every loud block in a clip.
+  assert.equal([impact, impact].findLastIndex(isLoud), 1);
+  for (let i = 0; i < 8; i++) client.audio(impact);
+  assert.equal(signals[0].aborted, false);
+  // The synthetic “Stop listening” fixture has four consecutive blocks
+  // of speech by 100 ms. It must still interrupt before transcription.
+  const stop = readFileSync(join(__dirname, "fixtures", "stop-listening.pcm"));
+  for (let i = 0; i < 5; i++)
+    client.audio(stop.subarray(i * 640, (i + 1) * 640));
+  assert.equal(signals[0].aborted, true);
+  late.resolve("Scroll down.");
+  await tick();
+  assert.deepEqual(actions, []);
+  client.close();
+});
+
+test("a preview that misses a pause does not queue more previews ahead of the command", async () => {
+  const late = Promise.withResolvers();
+  const previews = [];
+  const { client, input, signals, actions } = setup(
+    LocalVision,
+    (n) => (n === 1 ? late.promise : "Scroll down."),
+    (text) => previews.push(text),
+  );
+  input(10, true);
+  input(2);
+  input(20, true);
+  input(2);
+  input(20, true);
+  assert.equal(signals.length, 1);
+  assert(signals[0].aborted);
+  input(13);
+  late.resolve("Scroll up.");
+  await tick();
+  assert.equal(signals.length, 2);
+  assert.deepEqual(previews, ["Scroll down"]);
+  assert.deepEqual(actions, [{ action: "scroll", dy: 600 }]);
+  client.close();
+});
 
 for (const Client of [LocalVision, Vercel, CustomGateway]) {
   test(

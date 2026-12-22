@@ -10,6 +10,7 @@ $("go").append(draw("mic"));
 $("stop").append(draw("stop"));
 
 let prefs,
+  lesson,
   // What the bar is doing. Only the main process changes it, except for a
   // voice session that is starting here.
   mode = "idle",
@@ -39,8 +40,9 @@ let size = { width: 240, height: 42 },
 const measure = document.createElement("canvas").getContext("2d");
 function wantedWidth() {
   if (!$("sheet").hidden || !$("settings").hidden) return 352;
-  if (mode === "idle" && (!hint || input.value))
-    return over || input.value ? 320 : 240;
+  // Pointing at the bar shows Settings in the field's room. Growing from the
+  // center would move the microphone out from under the pointer.
+  if (mode === "idle" && (!hint || input.value)) return input.value ? 320 : 240;
   if (mode === "listening" && !said) return 190;
   const style = getComputedStyle(input);
   measure.font = style.font || style.fontSize + " sans-serif";
@@ -95,10 +97,14 @@ function refresh() {
   panel.classList.toggle("heard", mode === "listening" && !!said);
   input.hidden = !idle;
   const hasReply = !$("sheet").hidden && $("sheet").dataset.kind === "reply";
-  input.placeholder = hasReply
-    ? tr("Ask a follow-up…")
-    : hint || tr("Ask Opensky…");
-  closeReply.hidden = !hasReply || !idle || running;
+  input.placeholder = lesson
+    ? lesson.editor
+      ? tr("Edit workflow…")
+      : tr("Learning · {count}/8", { count: lesson.count })
+    : hasReply
+      ? tr("Ask a follow-up…")
+      : hint || (prefs?.oneWindow ? tr("One window only") : tr("Ask Opensky…"));
+  closeReply.hidden = !!lesson || !hasReply || !idle || running;
   closeReply.title = tr("Close");
   closeReply.setAttribute("aria-label", closeReply.title);
   $("words").hidden = idle || (mode === "listening" && !said);
@@ -113,9 +119,10 @@ function refresh() {
   $("carry").hidden = mode !== "paused";
   $("mark").hidden = !["working", "done"].includes(mode);
   $("mark").className = "st " + (mode === "done" ? "ok" : "go");
-  $("stop").hidden = !(running || recording);
+  $("stop").hidden = !(running || recording || lesson);
   // Typing works without a microphone. The button then sends what's written.
-  const voiceOff = prefs?.wayland || prefs?.voice === false;
+  const voiceOff =
+    !!lesson || prefs?.oneWindow || prefs?.wayland || prefs?.voice === false;
   $("go").hidden =
     running || recording || ["paused", "done"].includes(mode)
       ? true
@@ -267,7 +274,8 @@ let offered,
 function offer(data = offered) {
   offered = data;
   if (!data || !settled) return;
-  if (voice || busy || starting !== undefined || mode !== "idle") return;
+  if (lesson || voice || busy || starting !== undefined || mode !== "idle")
+    return;
   if (!$("settings").hidden || !$("sheet").hidden || input.value.trim()) return;
   offered = undefined;
   notice(data);
@@ -316,7 +324,7 @@ panel.onmouseleave = () => {
 };
 input.oninput = () => {
   refresh();
-  if (!prefs?.wayland && input.value.length === 1) sky.send("warm");
+  if (!lesson && !prefs?.wayland && input.value.length === 1) sky.send("warm");
 };
 $("gear").onfocus = () => {
   over = true;
@@ -328,6 +336,8 @@ $("gear").onblur = () => {
 };
 function releaseDisplay() {
   displayVersion++;
+  lastSample = null;
+  pendingFrame?.finish();
   if (recorder?.state === "recording") recorder.stop();
   const current = display;
   display = null;
@@ -417,10 +427,14 @@ $("command").onsubmit = async (e) => {
   if (input.value.trim()) {
     clearTimeout(startErrorTimer);
     closeSheet();
-    sky.send("command", input.value);
-    input.value = "";
+    // Keep a rejected edit in place. Only the main process can end review.
+    if (lesson?.editor) sky.send("command", input.value, lesson.editor);
+    else {
+      sky.send("command", input.value);
+      input.value = "";
+    }
     refresh();
-  } else if (prefs?.wayland || prefs?.voice === false) return;
+  } else if (lesson || prefs?.wayland || prefs?.voice === false) return;
   else if (voice) sky.send("stop");
   else await beginVoice();
 };
@@ -431,7 +445,7 @@ let starting;
 // request may replace that error.
 let startErrorTimer;
 async function beginVoice(automatic = false, trialId) {
-  if (starting === version) return;
+  if (lesson || starting === version) return;
   clearTimeout(startErrorTimer);
   if ($("sheet").dataset.kind === "offer") closeSheet();
   const requested = (starting = version);
@@ -455,7 +469,14 @@ let opened = false,
 async function listenOnOpen() {
   if (!opened || !settled) return;
   opened = false;
-  if (!prefs.onboarded || !prefs.configured || !prefs.autoListen) return;
+  if (
+    lesson ||
+    prefs.oneWindow ||
+    !prefs.onboarded ||
+    !prefs.configured ||
+    !prefs.autoListen
+  )
+    return;
   if (!["ready", "test"].includes(prefs.permissions.mic)) return;
   if (voice || busy || mode !== "idle" || input.value) return;
   if (!$("settings").hidden || !$("sheet").hidden) return;
@@ -517,6 +538,7 @@ document.onkeydown = (e) => {
   }
   if (e.key !== "Escape") return typeInstead(e);
   if (!$("settings").hidden) settingsBack();
+  else if (lesson) sky.send("stop");
   else if (!$("sheet").hidden) {
     const { kind } = $("sheet").dataset;
     if (kind === "notice" && updateRequest === undefined)
@@ -563,7 +585,69 @@ function capture() {
   return opening;
 }
 const frameCanvas = document.createElement("canvas");
-async function media(kind, arg, fresh = false) {
+let lastSample,
+  pendingFrame,
+  captureEpoch = 0;
+
+// Live samples about once a second. A burst of video frames is a hint
+// that the monitor may still be presenting a scroll when the user asks.
+function noteSample(track, previous) {
+  try {
+    if (
+      track.getSettings().displaySurface !== "monitor" ||
+      track.readyState !== "live" ||
+      track.muted
+    )
+      return;
+    const count = video.getVideoPlaybackQuality().totalVideoFrames;
+    if (!Number.isSafeInteger(count) || count < 1) return;
+    const at = performance.now();
+    const elapsed = previous && at - previous.at;
+    const moving =
+      previous?.track === track &&
+      elapsed >= 800 &&
+      elapsed <= 1500 &&
+      count - previous.count >= 8;
+    lastSample = { track, at, count, moving };
+  } catch {
+    // Missing playback metadata leaves ordinary sampling unchanged.
+  }
+}
+
+// The first callback can still present the old page. A still desktop
+// might never produce another frame, so bound the wait before drawing.
+function waitForMonitor(track) {
+  const { promise, resolve } = Promise.withResolvers();
+  const wait = { track, promise, finish };
+  pendingFrame = wait;
+  let callback,
+    remaining = 2;
+  const timer = setTimeout(finish, 120);
+  function finish() {
+    if (pendingFrame !== wait) return;
+    pendingFrame = null;
+    clearTimeout(timer);
+    try {
+      if (callback != null) video.cancelVideoFrameCallback(callback);
+    } catch {
+      // A track can disappear before the timer fires. Ignore late callbacks.
+    }
+    resolve();
+  }
+  function next() {
+    if (pendingFrame !== wait) return;
+    try {
+      callback = video.requestVideoFrameCallback(() =>
+        --remaining ? next() : finish(),
+      );
+    } catch {
+      finish();
+    }
+  }
+  next();
+  return wait;
+}
+async function media(kind, arg, fresh = false, windowOnly = false) {
   if (fresh) {
     // Bind every GNOME recording to a new verified source. Leave the voice
     // session and any newer recording alone on failure or cancellation.
@@ -575,9 +659,47 @@ async function media(kind, arg, fresh = false) {
       if (current === displayVersion) releaseDisplay();
     }
   }
-  const current = displayVersion;
+  const current = displayVersion,
+    epoch = captureEpoch;
   await capture();
-  if (current !== displayVersion) throw Error("Cancelled");
+  if (current !== displayVersion) throw screenCancelled;
+  if (
+    windowOnly &&
+    display.getVideoTracks()[0]?.getSettings?.().displaySurface !== "window"
+  ) {
+    releaseDisplay();
+    throw Error(
+      "Focus the window, open the bar with your shortcut and type “use this window”.",
+    );
+  }
+  const previous = lastSample;
+  lastSample = null;
+  if (!windowOnly && kind === "frame" && arg === "listening")
+    noteSample(display.getVideoTracks()[0], previous);
+  if (!windowOnly && kind === "frame" && arg === "request") {
+    if (epoch !== captureEpoch) throw screenCancelled;
+    let wait = pendingFrame;
+    if (
+      !wait &&
+      previous?.moving &&
+      performance.now() - previous.at <= 1500 &&
+      previous.track === display.getVideoTracks()[0] &&
+      typeof video.requestVideoFrameCallback === "function" &&
+      typeof video.cancelVideoFrameCallback === "function"
+    )
+      wait = waitForMonitor(previous.track);
+    if (wait) {
+      await wait.promise;
+      if (
+        current !== displayVersion ||
+        epoch !== captureEpoch ||
+        display?.getVideoTracks()[0] !== wait.track ||
+        wait.track.readyState !== "live" ||
+        wait.track.muted
+      )
+        throw screenCancelled;
+    }
+  }
   if (kind === "record") {
     const parts = [];
     const blob = await new Promise((resolve, reject) => {
@@ -669,6 +791,18 @@ sky.on("ui", async (name, data) => {
       input.value = data;
       refresh();
       break;
+    case "lesson":
+      if (!data) {
+        if (lesson?.editor) input.value = "";
+        if ($("sheet").dataset.kind === "reply") closeSheet();
+      }
+      lesson = data;
+      if (lesson?.editor) {
+        input.value = lesson.draft;
+        input.focus();
+      }
+      refresh();
+      break;
     case "listen":
       if (!voice) beginVoice(false, data);
       // Carry on can arrive before the first transcript, with the mic still on.
@@ -737,6 +871,8 @@ sky.on("ui", async (name, data) => {
       releaseDisplay();
       break;
     case "cancel":
+      captureEpoch++;
+      pendingFrame?.finish();
       // Keep a ready stream for this voice session. A pending open belongs
       // to the cancelled command and must not hold up its replacement.
       if (opening) releaseDisplay();
@@ -747,7 +883,7 @@ sky.on("ui", async (name, data) => {
         sky.send(
           "result",
           data.id,
-          await media(data.kind, data.arg, data.fresh),
+          await media(data.kind, data.arg, data.fresh, data.windowOnly),
         );
       } catch (e) {
         sky.send("result", data.id, null, e.message);

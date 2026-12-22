@@ -2,8 +2,9 @@
 // the same display ID on another day can mean a different screen.
 const missing = "Choose a screen in Settings → More.";
 class WorkScreen {
-  constructor(screen) {
+  constructor(screen, { x11 = false } = {}) {
     this.screen = screen;
+    this.x11 = x11;
   }
   all() {
     return this.screen.getAllDisplays?.() ?? [];
@@ -50,10 +51,38 @@ class WorkScreen {
       const matches = sources.filter((s) => s.display_id === String(id));
       return matches.length === 1 ? matches[0] : null;
     }
-    if (sources.length === 1 && !sources[0].display_id && this.all().length > 1)
-      return null;
+    if (sources.length === 1 && (this.x11 || !sources[0].display_id)) {
+      const [source] = sources;
+      const displays = this.all();
+      if (!source.display_id && displays.length > 1) return null;
+      if (
+        this.x11 &&
+        this.id == null &&
+        displays.length === 1 &&
+        displays[0].id === id &&
+        x11Source(source, id)
+      )
+        return source;
+    }
     return primarySource(sources, id, number);
   }
+}
+
+// Electron 45's X11 desktop capturer stores the EDID display ID in a
+// uint32_t map. The screen API returns the full 56-bit ID as a Number.
+// Rebuild it from the source's low bits so both round the same way.
+function x11Source(source, id) {
+  if (
+    !Number.isInteger(id) ||
+    id < 2 ** 40 ||
+    id > 2 ** 56 ||
+    typeof source.display_id !== "string" ||
+    !/^screen:\d+:0$/.test(source.id) ||
+    !/^[1-9]\d{0,9}$/.test(source.display_id)
+  )
+    return false;
+  const low = Number(source.display_id);
+  return low <= 0xffffffff && id - (id % 2 ** 32) + low === id;
 }
 
 // Electron names the display of each screen, except on Windows when it

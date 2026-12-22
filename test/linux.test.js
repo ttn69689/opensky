@@ -5,6 +5,17 @@ const hypr = {
   HYPRLAND_INSTANCE_SIGNATURE: "test",
   WAYLAND_DISPLAY: "wayland-1",
 };
+test("only a native X11 session uses the XRandR screen ID conversion", () => {
+  const env = { DISPLAY: ":1", XDG_SESSION_TYPE: "x11" };
+  assert.equal(linux(env).x11, true);
+  for (const other of [
+    { ...env, ...hypr },
+    { ...env, WAYLAND_DISPLAY: "wayland-1" },
+    { ...env, XDG_SESSION_TYPE: "wayland" },
+    {},
+  ])
+    assert.ok(!linux(other).x11);
+});
 test("X11 reads the actual keyboard focus and rejects ambiguous window IDs", async () => {
   const controller = new AbortController();
   let output = "6291463\n";
@@ -47,6 +58,47 @@ test("Hyprland focus recovery only keeps a valid window address and process", as
     assert.equal(await driver.activeWindow(signal), null);
 });
 
+test("Hyprland types only into the approved native client and respects Stop during the lookup", async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const native = { pid: process.pid + 42, address: "0x123", xwayland: false };
+  let focus = native;
+  const calls = [];
+  const driver = linux(hypr, async (file, args, input, token) => {
+    assert.equal(token, signal);
+    if (file === "hyprctl") {
+      assert.deepEqual(args, ["-j", "activewindow"]);
+      if (focus === "stop") controller.abort();
+      return JSON.stringify(focus === "stop" ? native : focus);
+    }
+    calls.push([file, args, input]);
+  });
+  focus = { ...native, xwayland: true };
+  await assert.rejects(driver.type("hello", signal), /Wayland/);
+  focus = native;
+  const target = await driver.keyboardTarget(signal);
+  assert.ok(target);
+  assert.equal(await driver.approvalKeys(signal), false);
+  await driver.type("ñ", signal, target);
+  focus = { ...native, xwayland: true };
+  assert.equal(await driver.approvalKeys(signal), true);
+  await assert.rejects(driver.type("hello", signal, target), /Wayland/);
+  for (focus of [
+    { ...native, xwayland: undefined },
+    { ...native, pid: 8 },
+    { ...native, pid: process.pid },
+    { ...native, address: "0x124" },
+    null,
+  ])
+    await assert.rejects(
+      driver.type("private", signal, target),
+      /target changed/,
+    );
+  focus = "stop";
+  await assert.rejects(driver.type("late", signal, target), /aborted/);
+  assert.deepEqual(calls, [["wtype", ["-"], "ñ"]]);
+});
+
 test("map a rotated, fractional-scale Hyprland monitor to logical coordinates", async () => {
   const output = {
     name: "DP-2",
@@ -69,10 +121,20 @@ test("map a rotated, fractional-scale Hyprland monitor to logical coordinates", 
     linux(hypr, async () => "[{},{}]").monitor(),
     /single active output/,
   );
+  await assert.rejects(
+    linux(hypr, async () => "private display details").monitor(),
+    /^Error: Cannot read the Wayland session\./,
+  );
 });
 test("Hyprland dispatch accepts integer coordinates only and keeps text on stdin", async () => {
   const calls = [];
   const driver = linux(hypr, async (...args) => {
+    if (args[0] === "hyprctl" && args[1][1] === "activewindow")
+      return JSON.stringify({
+        pid: process.pid + 42,
+        address: "0x123",
+        xwayland: false,
+      });
     calls.push(args);
     return "ok";
   });
