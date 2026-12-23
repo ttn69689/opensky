@@ -52,6 +52,10 @@ const korean = {
     "일시 정지 · 새 화면을 기다리고 있습니다.",
   "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
     "Opensky가 첫 부분을 했지만 끝났는지 알 수 없습니다. 화면을 확인한 뒤 다음 단계를 요청하세요.",
+  "Your voice and the screen with the active window go to {service} until you stop.":
+    "중지할 때까지 음성과 활성 창이 있는 화면이 {service}에 전송됩니다.",
+  "Your voice and the screen with the active window go to {service} until you stop. This can cost money.":
+    "중지할 때까지 음성과 활성 창이 있는 화면이 {service}에 전송됩니다. 요금이 부과될 수 있습니다.",
   "Your voice and screen go to {service} until you stop. This can cost money.":
     "중지할 때까지 음성과 화면이 {service}(으)로 전송됩니다. 요금이 발생할 수 있습니다.",
   "Encrypted on {computer}. Only ever sent to Google. On its free plan, Google may use what you send to improve its products.":
@@ -167,11 +171,15 @@ const korean = {
   "Choose a screen": "화면 선택",
   "Screen to share until you quit": "앱을 종료할 때까지 공유할 화면",
   "Main screen": "기본 화면",
+  "The screen I’m using": "사용 중인 화면",
+  "Follows the window you work in": "작업 중인 창을 따라갑니다",
   "Screen {number}": "화면 {number}",
   "Choose a screen in Settings → More.":
     "설정 → 더 보기에서 화면을 선택하세요.",
   "Paused · Click the window on the shared screen, then carry on.":
     "일시 정지 · 공유 화면에서 작업할 창을 클릭한 후 계속하세요.",
+  "Click the window you want to use, then choose Carry on.":
+    "작업할 창을 클릭한 다음 계속하기를 선택하세요.",
   "Click the window you want to use on {screen}, then choose Carry on.":
     "{screen}에서 작업할 창을 클릭한 다음 계속하기를 선택하세요.",
   "Open it from the tray": "트레이에서 열기",
@@ -420,6 +428,8 @@ const korean = {
     "“화면 보기”가 켜집니다. Mac에 “종료 후 다시 열기”가 나오면 선택하세요.",
   "Not now": "나중에",
   "Add Opensky to the list": "Opensky를 목록에 추가",
+  "A key is still held down. Press Ctrl, Shift and Alt once, then choose Carry on.":
+    "키가 계속 눌려 있습니다. Ctrl, Shift, Alt를 한 번씩 누른 다음 계속하기를 선택하세요.",
   "Paused. You took over.": "일시 정지됨. 직접 조작하셨습니다.",
   Paused: "일시 정지됨",
   "Carry on": "계속하기",
@@ -960,6 +970,10 @@ const simplifiedChinese = {
   "Paused · Waiting for a new screen.": "已暂停 · 正在等待新画面。",
   "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
     "Opensky 已完成第一部分，但无法确定是否已全部完成。请查看屏幕，然后提出下一步。",
+  "Your voice and the screen with the active window go to {service} until you stop.":
+    "在你停止前，语音和活动窗口所在的屏幕会发送给 {service}。",
+  "Your voice and the screen with the active window go to {service} until you stop. This can cost money.":
+    "在你停止前，语音和活动窗口所在的屏幕会发送给 {service}。这可能会产生费用。",
   "Your voice and screen go to {service} until you stop. This can cost money.":
     "在你停止之前，声音和屏幕会持续发送给 {service}。可能会产生费用。",
   "Encrypted on {computer}. Only ever sent to Google. On its free plan, Google may use what you send to improve its products.":
@@ -1053,10 +1067,14 @@ const simplifiedChinese = {
   "Choose a screen": "选择屏幕",
   "Screen to share until you quit": "退出前要共享的屏幕",
   "Main screen": "主屏幕",
+  "The screen I’m using": "我正在使用的屏幕",
+  "Follows the window you work in": "跟随你正在使用的窗口",
   "Screen {number}": "屏幕 {number}",
   "Choose a screen in Settings → More.": "在设置 → 更多中选择屏幕。",
   "Paused · Click the window on the shared screen, then carry on.":
     "已暂停 · 点击共享屏幕上的窗口，然后继续。",
+  "Click the window you want to use, then choose Carry on.":
+    "点击要操作的窗口，然后选择“继续”。",
   "Click the window you want to use on {screen}, then choose Carry on.":
     "点击{screen}上要操作的窗口，然后选择“继续”。",
   "Open it from the tray": "从托盘打开",
@@ -1291,6 +1309,8 @@ const simplifiedChinese = {
     "这会打开“查看屏幕”。如果 Mac 显示“退出并重新打开”，请选择它。",
   "Not now": "暂时不要",
   "Add Opensky to the list": "将 Opensky 添加到列表",
+  "A key is still held down. Press Ctrl, Shift and Alt once, then choose Carry on.":
+    "有按键仍处于按下状态。请依次按一下 Ctrl、Shift 和 Alt，然后选择“继续”。",
   "Paused. You took over.": "已暂停。你接管了操作。",
   Paused: "已暂停",
   "Carry on": "继续",
@@ -1869,6 +1889,10 @@ const traditionalChinese = {
   "Paused · Waiting for a new screen.": "已暫停 · 正在等候新畫面。",
   "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
     "Opensky 已完成第一部分，但無法確定是否已全部完成。請查看螢幕，然後提出下一步。",
+  "Your voice and the screen with the active window go to {service} until you stop.":
+    "在你停止前，語音和使用中視窗所在的螢幕會傳送給 {service}。",
+  "Your voice and the screen with the active window go to {service} until you stop. This can cost money.":
+    "在你停止前，語音和使用中視窗所在的螢幕會傳送給 {service}。這可能會產生費用。",
   "Your voice and screen go to {service} until you stop. This can cost money.":
     "在你停止之前，聲音和螢幕會持續傳送給 {service}。可能會產生費用。",
   "Encrypted on {computer}. Only ever sent to Google. On its free plan, Google may use what you send to improve its products.":
@@ -1962,10 +1986,14 @@ const traditionalChinese = {
   "Choose a screen": "選擇螢幕",
   "Screen to share until you quit": "結束程式前要分享的螢幕",
   "Main screen": "主螢幕",
+  "The screen I’m using": "我正在使用的螢幕",
+  "Follows the window you work in": "跟隨你正在使用的視窗",
   "Screen {number}": "螢幕 {number}",
   "Choose a screen in Settings → More.": "在設定 → 更多中選擇螢幕。",
   "Paused · Click the window on the shared screen, then carry on.":
     "已暫停 · 按一下分享螢幕上的視窗，然後繼續。",
+  "Click the window you want to use, then choose Carry on.":
+    "按一下要操作的視窗，然後選擇「繼續」。",
   "Click the window you want to use on {screen}, then choose Carry on.":
     "按一下{screen}上要操作的視窗，然後選擇「繼續」。",
   "Open it from the tray": "從系統匣開啟",
@@ -2200,6 +2228,8 @@ const traditionalChinese = {
     "這會開啟「查看螢幕」。如果 Mac 顯示「結束並重新打開」，請選擇它。",
   "Not now": "暫時不要",
   "Add Opensky to the list": "將 Opensky 加入清單",
+  "A key is still held down. Press Ctrl, Shift and Alt once, then choose Carry on.":
+    "有按鍵仍處於按下狀態。請依序按一下 Ctrl、Shift 和 Alt，然後選擇「繼續」。",
   "Paused. You took over.": "已暫停。你接手了操作。",
   Paused: "已暫停",
   "Carry on": "繼續",

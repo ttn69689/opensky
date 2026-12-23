@@ -909,6 +909,22 @@ test("a new frame never waits for a cancelled screen open", async () => {
   }
 });
 
+// Chromium keeps to a limit by dropping frames, even the last one before the
+// screen goes still. The picture then showed the bar and the old window until
+// something else moved, such as a blinking cursor.
+test("the screen is shared without a frame limit, so its last change always arrives", async () => {
+  let asked;
+  const { ui } = loadBar({
+    async getDisplayMedia(options) {
+      asked = options;
+      return screenStream("screen");
+    },
+  });
+  await ui("media", { id: 1, kind: "frame" });
+  assert.equal(asked.video, true);
+  assert.equal(asked.audio, false);
+});
+
 test("Stop releases a late screen stream shared by two pending frames", async () => {
   const pending = Promise.withResolvers();
   const late = screenStream("late");

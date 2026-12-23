@@ -27,13 +27,13 @@
 
 ## Download
 
-[Opensky 0.9.9](https://github.com/saadkamal/opensky/releases/tag/v0.9.9) · [SHA-256 checksums](https://github.com/saadkamal/opensky/releases/download/v0.9.9/SHA256SUMS) · [Build from source](#build-from-source)
+[Opensky 0.9.10](https://github.com/saadkamal/opensky/releases/tag/v0.9.10) · [SHA-256 checksums](https://github.com/saadkamal/opensky/releases/download/v0.9.10/SHA256SUMS) · [Build from source](#build-from-source)
 
 | Desktop               | Download                                                                                                                                                                                                                       | First launch                                                                                                             |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| macOS · Apple Silicon | [**Mac installer (.dmg)**](https://github.com/saadkamal/opensky/releases/download/v0.9.9/Opensky-0.9.9-mac-arm64.dmg) · [ZIP](https://github.com/saadkamal/opensky/releases/download/v0.9.9/Opensky-0.9.9-mac-arm64.zip)       | Open the DMG and drag Opensky to Applications.                                                                           |
-| Windows · x64         | [**Windows installer (.exe)**](https://github.com/saadkamal/opensky/releases/download/v0.9.9/Opensky-0.9.9-win-x64-Setup.exe) · [ZIP](https://github.com/saadkamal/opensky/releases/download/v0.9.9/Opensky-0.9.9-win-x64.zip) | Run Setup. For the ZIP, extract the whole folder and open `Opensky.exe`.                                                 |
-| Linux · x64           | [**AppImage**](https://github.com/saadkamal/opensky/releases/download/v0.9.9/Opensky-0.9.9-linux-x64.AppImage) · [tar.gz](https://github.com/saadkamal/opensky/releases/download/v0.9.9/Opensky-0.9.9-linux-x64.tar.gz)        | Install the [desktop tools](docs/linux.md) and make the AppImage executable. For tar.gz, extract it and run `./opensky`. |
+| macOS · Apple Silicon | [**Mac installer (.dmg)**](https://github.com/saadkamal/opensky/releases/download/v0.9.10/Opensky-0.9.10-mac-arm64.dmg) · [ZIP](https://github.com/saadkamal/opensky/releases/download/v0.9.10/Opensky-0.9.10-mac-arm64.zip)       | Open the DMG and drag Opensky to Applications.                                                                           |
+| Windows · x64         | [**Windows installer (.exe)**](https://github.com/saadkamal/opensky/releases/download/v0.9.10/Opensky-0.9.10-win-x64-Setup.exe) · [ZIP](https://github.com/saadkamal/opensky/releases/download/v0.9.10/Opensky-0.9.10-win-x64.zip) | Run Setup. For the ZIP, extract the whole folder and open `Opensky.exe`.                                                 |
+| Linux · x64           | [**AppImage**](https://github.com/saadkamal/opensky/releases/download/v0.9.10/Opensky-0.9.10-linux-x64.AppImage) · [tar.gz](https://github.com/saadkamal/opensky/releases/download/v0.9.10/Opensky-0.9.10-linux-x64.tar.gz)        | Install the [desktop tools](docs/linux.md) and make the AppImage executable. For tar.gz, extract it and run `./opensky`. |
 
 **The Mac and Windows downloads are signed.** Apple also notarized the Mac app and disk image.
 
@@ -76,7 +76,7 @@ Open Opensky and follow setup. It tries your microphone, helps you choose an AI,
 
 Press <kbd>Ctrl</kbd> + <kbd>Space</kbd> (<kbd>⌃</kbd> <kbd>Space</kbd> on a Mac) or choose **Ask Opensky** from the menu bar or tray. If Opensky isn’t listening yet, press the microphone. Typing in the bar stops listening. Drag the bar to move it. Point at it to see the settings button. If another app already uses the shortcut, press a new one under **Settings → Shortcut**.
 
-On Mac and Windows, choose **Settings → More → Screen to share until you quit** to use a second display. You can [keep typing in another app](docs/commands.md#your-mouse-and-opensky) while Opensky reads the screen or presses a supported button.
+With several displays, Opensky works on the one you’re using. To keep it on one, choose **Settings → More → Screen to share until you quit**. You can [keep typing in another app](docs/commands.md#your-mouse-and-opensky) while Opensky reads the screen or presses a supported button.
 
 To have Opensky ready when you sign in, turn on **Settings → Open at login**. It starts quietly and waits for the shortcut. Starting at login doesn’t turn on the microphone or screen sharing, and Opensky doesn’t listen until you open the bar. To close it completely, choose **Quit Opensky** in the menu bar or tray.
 

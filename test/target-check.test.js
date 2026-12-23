@@ -52,7 +52,7 @@ function loadReview() {
   );
   return module.exports;
 }
-const { patchMatches } = loadReview();
+const { patchMatches, leftText } = loadReview();
 
 // Places are in the units of the screen, as the system reports them.
 const box = (x, y, width, height) => ({ x, y, width, height });
@@ -65,6 +65,8 @@ const places = {
   search: box(900, 400, 300, 32),
   words: box(210, 66, 120, 20),
   browser: box(0, 30, 1200, 860),
+  // In another window, right beside the browser.
+  terminal: box(1220, 300, 200, 200),
 };
 const address = { id: "address", ...places.address };
 const search = { id: "search", ...places.search };
@@ -110,7 +112,8 @@ function desktop({ focus, approve = () => true, time = {} } = {}) {
     },
   };
   const guard = new Guard({
-    bounds: () => bounds,
+    // Positions of controls mean nothing on Hyprland.
+    bounds: () => (desk.window?.bounds ? null : bounds),
     access: {
       close() {},
       run: async () => null,
@@ -125,6 +128,7 @@ function desktop({ focus, approve = () => true, time = {} } = {}) {
       return desk.picture();
     },
     patchMatches,
+    leftText,
     approve: async () => approve(desk),
     showLabel() {},
     delay: async () => {
@@ -135,6 +139,7 @@ function desktop({ focus, approve = () => true, time = {} } = {}) {
     front: () => ({ id: desk.app ?? "browser" }),
     clicks: () => desk.clicks,
     strokes: () => desk.strokes,
+    windowAt: async () => desk.window ?? null,
   });
   // The app does this with each picture for a request.
   const look = async () => {
@@ -567,6 +572,63 @@ test("an unknown control falls back to its window, and then to the screen", asyn
   }
 });
 
+// On Linux, an app without accessibility names no box. X11 and Hyprland still know
+// its window.
+test("when an app doesn't answer on Linux, its window still has to look the same", async () => {
+  const window = { source: "42", frame: places.browser };
+  const other = { source: "43", frame: places.browser };
+  for (const [now, place, stops] of [
+    [window, "clock", false],
+    [window, "video", true],
+    [other, "clock", true],
+    [{ ...window, frame: box(60, 30, 900, 700) }, "clock", true],
+    // Then nobody knows, so the whole screen counts.
+    [null, "clock", true],
+  ]) {
+    const desk = desktop({ focus: null });
+    desk.clicks = desk.strokes = null;
+    desk.window = window;
+    await desk.look();
+    desk.window = now;
+    desk.draw(place, 20);
+    const keys = desk.guard.before(enter, fine);
+    if (stops) await assert.rejects(keys, changed, place);
+    else await keys;
+  }
+  // Hyprland measures the window on its own display, in other units.
+  const twice = ({ x, y, width, height }) =>
+    box(2 * x, 2 * y, 2 * width, 2 * height);
+  for (const [place, stops] of [
+    ["terminal", false],
+    ["video", true],
+  ]) {
+    const desk = desktop({ focus: null });
+    desk.window = {
+      ...window,
+      frame: twice(window.frame),
+      bounds: twice(bounds),
+    };
+    await desk.look();
+    desk.draw(place, 20);
+    const keys = desk.guard.before(type, fine);
+    if (stops) await assert.rejects(keys, changed, place);
+    else await keys;
+  }
+  // It can answer once and not the next time. That's the same window.
+  const named = { window: "browser", source: "42", frame: places.browser };
+  for (const [first, then] of [
+    [{ ...named, field: null }, null],
+    [null, { ...named, field: address }],
+  ]) {
+    const desk = desktop({ focus: first });
+    desk.window = window;
+    await desk.look();
+    desk.focus = then;
+    desk.draw("clock", 20);
+    await desk.guard.before(enter, fine);
+  }
+});
+
 test("a control that is nearly the whole window counts as the window", async () => {
   const page = { id: "page", ...box(0, 100, 1200, 790) };
   const focus = { window: "browser", frame: places.browser, field: page };
@@ -636,6 +698,38 @@ test("a slow answer doesn't hide a click since a picture from a moment ago", asy
   desk.guard.saw(frame, hands);
   await desk.guard.observe(frame);
   assert.equal((await desk.guard.observation.focus).field, null);
+});
+
+test("a reader that is still starting is waited for, unless the person did something", async () => {
+  // Windows ends its reader on Stop. The next request can come before a new one
+  // is ready, and then something else moving must not stop the keys.
+  for (const [meanwhile, stops] of [
+    [() => {}, false],
+    [(desk) => desk.clicks++, true],
+    [(desk) => desk.strokes++, true],
+    [(desk) => (desk.failed = true), true],
+  ]) {
+    const desk = desktop();
+    const { access } = desk.guard;
+    const { focus } = access;
+    let ready = false;
+    access.focus = async () => (ready ? focus() : null);
+    access.warm = () =>
+      ready
+        ? undefined
+        : new Promise((resolve) =>
+            setTimeout(() => {
+              meanwhile(desk);
+              ready = !desk.failed;
+              resolve(ready);
+            }, 450),
+          );
+    await desk.look();
+    desk.draw("video", 20);
+    const keys = desk.guard.before(type, fine);
+    if (stops) await assert.rejects(keys, changed);
+    else await keys;
+  }
 });
 
 test("an app that names the control a moment later is asked again", async () => {
@@ -916,6 +1010,60 @@ test("a click still stops when its target changed, whatever has the focus", asyn
   await assert.rejects(later.guard.recheck(before, click), changed);
 });
 
+test("on Linux, text doesn't follow the person after a click that changed nothing", async () => {
+  const window = { source: "42", frame: places.browser };
+  const go = async ({ still = true, now = window, act }) => {
+    const desk = desktop({ focus: null });
+    desk.clicks = desk.strokes = null;
+    desk.window = window;
+    await desk.look();
+    await desk.guard.before(click, fine);
+    const from = desk.waits;
+    desk.onWait = (waits) => {
+      desk.window = now;
+      act?.(desk, waits - from);
+    };
+    const said = await desk.guard.after(click, type, {
+      arrived: true,
+      settle: true,
+      hand: { clicks: null, strokes: null, own: {}, keys: true },
+      still: async () => still,
+    });
+    return [desk.guard.unverified, said];
+  };
+  // X11's pictures include the mouse pointer, which can appear a moment later.
+  places.pointer = box(720, 450, 24, 32);
+  places.button = box(680, 430, 80, 40);
+  const pointer = (desk, waits) => waits > 1 && desk.draw("pointer", 20);
+  for (const act of [null, pointer]) {
+    assert.equal((await go({ act }))[0], false);
+    assert.equal((await go({ still: null, act }))[0], false);
+  }
+  // They moved the mouse, but the click did something. A click elsewhere can't be
+  // told from that, and moving the mouse alone doesn't matter.
+  const ring = (desk) => desk.draw("button", 60);
+  assert.equal((await go({ still: false, act: ring }))[0], false);
+  for (const change of [
+    { still: false },
+    { still: false, act: pointer },
+    // On X11 they pressed a key, or clicked without moving the mouse.
+    { still: "used" },
+    { still: "used", act: ring },
+    { now: { ...window, source: "43" } },
+    // Another chat in the same window, chosen with the mouse.
+    { still: false, act: (desk) => desk.draw("list", 60) },
+    // Or with a key, where nobody can tell. Something in the window changed.
+    { still: null, act: (desk) => desk.draw("list", 60) },
+    {
+      still: null,
+      act: (desk, n) => (pointer(desk, n), desk.draw("list", 60)),
+    },
+  ]) {
+    const [stopped, said] = await go(change);
+    assert.equal(stopped, true);
+    assert.match(said, /skipped/);
+  }
+});
 test("a question about one app is never answered in another", async () => {
   const desk = desktop({
     time: { review: true },
@@ -952,6 +1100,35 @@ test("a link that lights up under Opensky's own pointer can be clicked", async (
     const result = desk.guard.before(step, fine);
     if (stops) await assert.rejects(result, changed, when);
     else await result;
+  }
+});
+
+test("a few words in a large text box count as typed, and its cursor doesn't", async () => {
+  // Notepad, an email or a chat. On a large screen, “hello” is only 13 pixels
+  // wide in the picture, and it changes far fewer of them than a page has.
+  const page = { id: "page", ...places.browser };
+  let shade = 20;
+  for (const [text, width, height, typed] of [
+    ["hello", 26, 12, true],
+    ["5", 10, 12, true],
+    ["See you at 5 tomorrow", 150, 4, true],
+    // Only the cursor blinks, or a box around it does.
+    ["hello", 4, 36, false],
+    ["See you at 5 tomorrow", 12, 24, false],
+    // Nothing happened.
+    ["hello", 0, 0, false],
+  ]) {
+    const desk = desktop({
+      focus: { window: "browser", frame: places.browser, field: page },
+    });
+    const step = { action: "type", text };
+    places.typed = box(300, 200, width, height);
+    await desk.look();
+    await desk.guard.before(step, fine);
+    // Pictures are kept by their shades, so each needs its own.
+    desk.draw(width ? "typed" : "clock", shade++);
+    await desk.guard.after(step, null, { settle: true });
+    assert.equal(desk.guard.unverified, !typed, text + " " + width);
   }
 });
 

@@ -6,11 +6,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {
   Visibility,
+  coverage,
   everywhere,
   letGo,
   mail,
   watchActiveWindow,
   onTop,
+  trueFocus,
 } = require("../app/visibility");
 
 test("showing a window over full-screen apps keeps the Dock icon", () => {
@@ -84,6 +86,46 @@ test("Windows first paint after voice startup keeps the target focused", () => {
   assert.equal(visibility.park(), false);
 });
 
+test("whoever takes pictures hears about the bar right before it hides", (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const win = fakeWindow();
+  const heard = [];
+  const visibility = new Visibility(win, {}, (seen) =>
+    heard.push([seen, win.isVisible()]),
+  );
+  visibility.park();
+  assert.deepEqual(heard, [[true, true]]);
+  // It was back too briefly to be in the latest picture for sure.
+  visibility.restore();
+  now += 100;
+  visibility.park();
+  assert.deepEqual(heard.at(-1), [false, true]);
+  // Shown for a question, and hidden again after it.
+  visibility.review(true);
+  now += 2000;
+  visibility.review(false);
+  assert.deepEqual(heard.at(-1), [true, true]);
+  // Nothing to say about a bar that is already hidden, or that has the keyboard.
+  visibility.review(false);
+  visibility.restore(false);
+  win.setFocused(true);
+  assert.equal(visibility.park(), false);
+  assert.equal(heard.length, 3);
+});
+
+test("the bar's place counts only on the display it covers", () => {
+  const display = { bounds: { x: 1024, y: -256, width: 1024, height: 512 } };
+  const area = (x, y, width, height) =>
+    coverage({ x, y, width, height }, display);
+  assert.deepEqual(area(1408, -256, 256, 64), [0.375, 0, 0.25, 0.125]);
+  // Partly outside, at each side.
+  assert.deepEqual(area(896, -320, 256, 128), [0, 0, 0.125, 0.125]);
+  assert.deepEqual(area(1920, 192, 256, 128), [0.875, 0.875, 0.125, 0.125]);
+  assert.equal(area(768, -256, 256, 64), null);
+  assert.equal(area(1408, 256, 256, 64), null);
+});
+
 test("first paint never reveals a Windows bar already parked for capture", () => {
   const win = fakeWindow();
   const visibility = new Visibility(win);
@@ -137,6 +179,24 @@ test("the bar really gives the keyboard back on Windows", () => {
   assert.equal(letGo(parked, null, focus, "win32"), false);
   assert.equal(parked.isVisible(), false);
 });
+test("a bar that Windows refused the keyboard doesn't count as clicked", () => {
+  const win = fakeWindow();
+  const handle = Buffer.alloc(8);
+  handle.writeBigUInt64LE(42n);
+  win.getNativeWindowHandle = () => handle;
+  let front = 42n;
+  trueFocus(win, () => front);
+  assert.equal(win.isFocused(), false);
+  win.setFocused(true);
+  assert.equal(win.isFocused(), true);
+  // Over the Start menu, Electron says so for as long as nobody clicks the bar.
+  front = 7n;
+  assert.equal(win.isFocused(), false);
+  // Between two windows, nobody knows yet.
+  front = null;
+  assert.equal(win.isFocused(), true);
+});
+
 test("review reveals only a parked bar and preserves focus takeover", () => {
   const win = fakeWindow();
   const visibility = new Visibility(win);

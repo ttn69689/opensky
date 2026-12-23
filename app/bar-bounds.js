@@ -19,6 +19,15 @@ class BarBounds {
     return this.place(workArea, current, size);
   }
 
+  // Where to open the bar on the display in use. Null keeps it where it is,
+  // because the person put it there.
+  open(workArea, current) {
+    const { last } = this;
+    if (this.dragged || !last || current.x !== last.x || current.y !== last.y)
+      return null;
+    return this.place(workArea, null, last);
+  }
+
   // Where the bar hangs, for a sheet that should line up with it.
   anchor() {
     return this.last && { center: this.center, top: this.last.y };
@@ -32,9 +41,11 @@ class BarBounds {
     if (!current) {
       this.center = area.x + area.width / 2;
       this.top = area.y + 7;
+      this.dragged = false;
     } else if (current.x !== this.last?.x || current.y !== this.last?.y) {
       this.center = current.x + (this.last?.width ?? current.width) / 2;
       this.top = current.y;
+      this.dragged = true;
     }
     const x = Math.max(
       area.x,
@@ -50,6 +61,17 @@ class BarBounds {
     this.last = { x, y, width, height };
     return this.last;
   }
+}
+// Windows makes no window lower than a title bar on the main display, also on a
+// display with a smaller scale. The bar would get a strip below it there that
+// nobody sees and that still takes clicks. Electron rounds up by one.
+function trim(bar, { width, height }, scaleFactor, resize) {
+  if (bar.getBounds().height <= height + 1) return;
+  resize(
+    bar.getNativeWindowHandle(),
+    Math.ceil(width * scaleFactor),
+    Math.ceil(height * scaleFactor),
+  );
 }
 // The Dock or the taskbar took or gave back some room, for example for the icon
 // of an app that just opened. Nothing on the display moved, so clicks still
@@ -119,4 +141,4 @@ function watchDisplays(screen, mac) {
     return true;
   };
 }
-module.exports = { compact, BarBounds, onlyRoom, watchDisplays };
+module.exports = { compact, BarBounds, trim, onlyRoom, watchDisplays };

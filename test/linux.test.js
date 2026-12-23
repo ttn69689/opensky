@@ -30,6 +30,90 @@ test("X11 reads the actual keyboard focus and rejects ambiguous window IDs", asy
   for (output of ["", "0", "1", "11\n22", "-42", "4294967296", "unknown"])
     assert.equal(await driver.keyboardTarget(controller.signal), null);
 });
+test("X11 says where the focused window is", async () => {
+  let output =
+    "WINDOW=6291463\nX=-1910\nY=24\nWIDTH=800\nHEIGHT=600\nSCREEN=0\n";
+  const valid = output;
+  let focus = "6291470\n";
+  const driver = linux({ DISPLAY: ":0" }, async (file, args) => {
+    assert.equal(file, "xdotool");
+    if (args.length === 2) {
+      assert.deepEqual(args, ["getwindowfocus", "-f"]);
+      return Buffer.from(focus);
+    }
+    // A Java app gives the keys to a dot inside its window. Without -f, xdotool
+    // finds the window around it.
+    assert.deepEqual(args, ["getwindowfocus", "getwindowgeometry", "--shell"]);
+    return Buffer.from(output);
+  });
+  const frame = { x: -1910, y: 24, width: 800, height: 600 };
+  assert.deepEqual(await driver.frame(), frame);
+  assert.deepEqual(await driver.windowAt(), { source: "6291463", frame });
+  // Not knowing the place isn't the same as knowing there's no window.
+  for (output of [
+    "",
+    "WINDOW=1\nX=0\nY=0\nWIDTH=800\nHEIGHT=600",
+    "WINDOW=6291463\nX=0\nY=0\nWIDTH=0\nHEIGHT=600",
+    "WINDOW=6291463\nX=0\nWIDTH=800\nHEIGHT=600",
+    valid + "X=300\n",
+    valid.replace("6291463", "4294967296"),
+  ])
+    assert.equal(await driver.frame(), null);
+  for (focus of ["0", "1"]) assert.equal(await driver.frame(), undefined);
+  // Wayland has no place to ask for.
+  assert.equal(linux(hypr, assert.fail).frame, undefined);
+  const windows = ["10", "11"];
+  const changed = linux({ DISPLAY: ":0" }, async (_, args) =>
+    args.length === 2 ? windows.shift() : valid,
+  );
+  assert.equal(await changed.frame(), null);
+});
+test("Hyprland says which window gets the keys and where it is", async () => {
+  const { signal } = new AbortController();
+  const window = {
+    pid: process.pid + 42,
+    address: "0xabc123",
+    at: [967, 22],
+    size: [931, 1036],
+    title: "private",
+  };
+  const monitor = {
+    name: "DP-1",
+    x: 0,
+    y: 0,
+    width: 2880,
+    height: 1620,
+    scale: 1.5,
+    transform: 0,
+  };
+  let now = window,
+    monitors = [monitor];
+  const { windowAt } = linux(hypr, async (file, args, input, token) => {
+    assert.equal(file, "hyprctl");
+    assert.equal(token, signal);
+    return JSON.stringify(args[1] === "monitors" ? monitors : now);
+  });
+  assert.deepEqual(await windowAt(signal), {
+    source: `${process.pid + 42}:0xabc123`,
+    frame: { x: 967, y: 22, width: 931, height: 1036 },
+    bounds: { name: "DP-1", x: 0, y: 0, width: 1920, height: 1080 },
+  });
+  // Without a clear answer, the whole screen has to look the same.
+  for (now of [
+    null,
+    {},
+    { ...window, pid: process.pid },
+    { ...window, address: "0x0" },
+    { ...window, at: undefined },
+    { ...window, at: [967] },
+    { ...window, at: ["967", 22] },
+    { ...window, size: [0, 1036] },
+  ])
+    assert.equal(await windowAt(signal), null);
+  now = window;
+  monitors = [monitor, monitor];
+  await assert.rejects(windowAt(signal), /single active output/);
+});
 test("Hyprland focus recovery only keeps a valid window address and process", async () => {
   const { signal } = new AbortController();
   let output = JSON.stringify({
@@ -56,6 +140,51 @@ test("Hyprland focus recovery only keeps a valid window address and process", as
     '{"address":"0x13 x","pid":11}',
   ])
     assert.equal(await driver.activeWindow(signal), null);
+});
+
+test("Hyprland returns the keyboard to one window and leaves the mouse where it was", async () => {
+  const calls = [];
+  let answer = "ok\n";
+  const driver = linux(hypr, async (file, args, input, token) => {
+    assert.equal(file, "hyprctl");
+    assert.equal(args.length, 2);
+    calls.push([args[0], args[1], token]);
+    return Buffer.from(answer);
+  });
+  const { signal } = new AbortController();
+  await driver.release(signal, { pid: 1, address: "0xabc123" });
+  await driver.release(signal);
+  const [one, last] = calls.splice(0);
+  for (const [command, script, token] of [one, last]) {
+    assert.equal(command, "eval");
+    assert.equal(token, signal);
+    // Changing the focus moves the mouse, so it goes back afterwards.
+    assert.match(script, /get_cursor_pos[^]+dsp\.focus[^]+cursor\.move/);
+  }
+  assert.match(one[1], /focus\(\{ window = "address:0xabc123" \}\)/);
+  assert.match(last[1], /focus\(\{ last = true \}\)/);
+
+  await driver.steady();
+  await driver.quiet(signal);
+  const [steady, quiet] = calls.splice(0);
+  // Only Opensky's own windows, never one that a browser gave this title.
+  for (const [command, script] of [steady, quiet]) {
+    assert.equal(command, "eval");
+    assert.match(script, /title = "\^Opensky\$", xwayland = true/);
+    assert.equal(script.match(/match =/g).length, 1);
+  }
+  assert.match(quiet[1], /set_enabled\(true\)[^]+set_enabled\(false\)/);
+  assert.doesNotMatch(steady[1], /set_enabled/);
+
+  answer = "error: private window title";
+  for (const act of ["release", "steady", "quiet"])
+    await assert.rejects(driver[act](signal), /^Error: Hyprland rejected/);
+  for (const other of [{ DISPLAY: ":0" }, { WAYLAND_DISPLAY: "wayland-0" }]) {
+    const driver = linux(other, assert.fail);
+    assert.equal(driver.quiet, undefined);
+    assert.equal(driver.steady, undefined);
+    await driver.release(signal);
+  }
 });
 
 test("Hyprland types only into the approved native client and respects Stop during the lookup", async () => {
@@ -243,4 +372,27 @@ test("meta maps to logo for wtype on Hyprland and stays super for xdotool on X11
   assert.deepEqual(x11Calls, [
     ["xdotool", ["key", "--clearmodifiers", "super+d"], undefined, undefined],
   ]);
+});
+
+test("Hyprland rechecks the native target after a slow final guard", async () => {
+  const { signal } = new AbortController();
+  const native = { pid: process.pid + 32, address: "0x123", xwayland: false };
+  let focus = native;
+  const sent = [];
+  const driver = linux(hypr, async (file, args, text) => {
+    if (file === "hyprctl") return JSON.stringify(focus);
+    sent.push([file, text]);
+  });
+  const expected = await driver.keyboardTarget(signal);
+  await assert.rejects(
+    driver.type("a", signal, expected, async () => {
+      focus = { ...native, address: "0x124" };
+    }),
+    /target changed/,
+  );
+  await assert.rejects(
+    driver.press("enter", signal, expected),
+    /target changed/,
+  );
+  assert.deepEqual(sent, []);
 });

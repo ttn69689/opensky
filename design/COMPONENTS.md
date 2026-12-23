@@ -303,7 +303,7 @@ The logo’s peak as a pointer, 34 across. Blue and slightly see-through with a 
 
 People keep their own pointer and can use it while Opensky works. Moving the mouse never stops anything. The pointer stays between steps and leaves just after the last one. It’s left out of screenshots. With Reduce Motion it appears in place.
 
-A Mac and Windows have one real pointer. When a button can’t be pressed directly, Opensky borrows it for a moment, clicks, and puts it back. On Linux it still drives the real one, so there’s no second pointer and moving the mouse pauses.
+A Mac and Windows have one real pointer. When a button can’t be pressed directly, Opensky borrows it for a moment, clicks, and puts it back. On Linux it still drives the real one, so there’s no second pointer. It waits until the mouse rests before it clicks.
 
 **In the app.** `app/pointer.js`, `app/overlay.js`, `app/label.css`.
 

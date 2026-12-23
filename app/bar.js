@@ -294,6 +294,7 @@ function finish({ kind, text, notice: problem }) {
   clearTimeout(startErrorTimer);
   if (kind === "notice") return notice(problem);
   if (kind === "paused") return show("paused", text);
+  if (kind === "missed" && !text) return show(voice ? "listening" : "idle");
   if (kind === "missed" || kind === "note") {
     show("idle");
     hint = text;
@@ -554,8 +555,10 @@ function capture() {
   if (display) return Promise.resolve();
   const v = displayVersion;
   opening = (async () => {
+    // Chromium keeps to a frame rate by dropping frames, even the last one
+    // before the screen goes still. Then every picture is an old one.
     const s = await navigator.mediaDevices
-      .getDisplayMedia({ video: { frameRate: 24 }, audio: false })
+      .getDisplayMedia({ video: true, audio: false })
       .catch((cause) => {
         // The source can fail even when Windows already allows sharing.
         throw Error(

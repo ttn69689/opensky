@@ -76,14 +76,15 @@ function loadCommand(t, Client, driver = {}, cursor, options = {}) {
       patchMatches: (before, after) => before === after,
     });
     stub("../app/controls/front", {
+      ...require("../app/controls/front"),
       frontApp: () => ({ name: "Editor", pid: 42 }),
       frontWindow: () => "editor:42",
-      settledWindow: require("../app/controls/front").settledWindow,
       keepFront: () => ({ stop() {} }),
     });
   }
   if (options.frontWindow) {
     stub("../app/controls/front", {
+      ...require("../app/controls/front"),
       frontWindow: options.frontWindow,
       frontApp: () => null,
     });
@@ -289,32 +290,38 @@ test("only a held Enter waits and takeover prevents dispatch", async (t) => {
   ]);
 });
 
-test("Linux takeover during a scroll result stops further screen reads and input", async (t) => {
+test("Stop during a Linux scroll result prevents further reads and input, a moving mouse doesn’t", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "workflows-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const scrolls = [];
-  let frames = 0;
-  const command = loadCommand(
-    t,
-    null,
-    { typing: () => false, scroll: (dy) => scrolls.push(dy) },
-    () => ({ x: frames >= 2 ? 180 : 100, y: 100 }),
-    {
-      platform: "linux",
-      access: { close() {}, run: async () => null },
-      media: () => {
-        frames++;
-        return "unchanged";
+  for (const stopping of [true, false]) {
+    const scrolls = [];
+    let frames = 0;
+    const command = loadCommand(
+      t,
+      null,
+      { typing: () => false, scroll: (dy) => scrolls.push(dy) },
+      () => ({ x: frames >= 2 ? 180 : 100, y: 100 }),
+      {
+        platform: "linux",
+        access: { close() {}, run: async () => null },
+        media: () => {
+          if (++frames === 2 && stopping) command.stop();
+          return "unchanged";
+        },
       },
-    },
-  );
-  t.after(command.stop);
-  require("electron").app.getPath = () => directory;
-  await command({}, 'save workflow twice ["scroll down","scroll down"]');
-  await command({}, "run workflow twice");
-  assert.deepEqual(scrolls, [600]);
-  assert.equal(frames, 2);
-  assert.equal(command.last().kind, "paused");
+    );
+    t.after(command.stop);
+    require("electron").app.getPath = () => directory;
+    await command({}, 'save workflow twice ["scroll down","scroll down"]');
+    await command({}, "run workflow twice");
+    // The page stays the same, so the second scroll waits for an answer.
+    assert.deepEqual(scrolls, [600]);
+    if (stopping) assert.equal(frames, 2);
+    else {
+      assert.ok(frames > 2);
+      assert.equal(command.last().kind, "notice");
+    }
+  }
 });
 
 test("Hyprland setup checks one local image only on an explicit screen request", async (t) => {

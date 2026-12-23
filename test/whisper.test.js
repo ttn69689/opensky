@@ -43,6 +43,7 @@ function fixture(options = {}) {
   };
   const server = new WhisperServer("/speech", {
     platform: "win32",
+    arch: "x64",
     request: healthy,
     ...options,
     spawn,
@@ -287,4 +288,105 @@ test("voice problems never ask people to start a server", () => {
     for (const locale of ["ko", "zh-Hans", "zh-Hant"])
       assert.notEqual(translate(locale, text), text, locale);
   }
+});
+
+test("Windows ARM voice needs only the native server and never launches an x64 fallback", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-arm-speech-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const options = { platform: "win32", arch: "arm64" };
+  const server = new WhisperServer(dir, options);
+  const native = ["whisper-server.exe", "ggml-base-q5_1.bin", "LICENSE"];
+  for (const file of native) fs.writeFileSync(path.join(dir, file), "");
+  assert.deepEqual(files("win32", "arm64"), native);
+  assert(server.available());
+  assert.equal(
+    new WhisperServer(dir, { ...options, arch: "x64" }).available(),
+    false,
+  );
+  const broken = fixture({
+    ...options,
+    launched: (child) => setImmediate(() => child.emit("exit", 0xc000001d)),
+    request: async () => {
+      throw new TypeError("fetch failed");
+    },
+  });
+  await assert.rejects(broken.server.start());
+  assert.deepEqual(
+    [...new Set(broken.launched.map((c) => c.program))],
+    ["whisper-server.exe"],
+  );
+});
+
+test("a slow warm-up helps the first short command without trimming a word", async (t) => {
+  t.after(() => usePackagedWhisper(null));
+  const { wave } = require("../app/speech");
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { server } = fixture({
+    request: async (url) => {
+      if (url.endsWith("/inference")) now += 15000;
+      return healthy(url);
+    },
+  });
+  t.after(() => server.close());
+  usePackagedWhisper(server);
+  const sizes = [];
+  async function speak(seconds, elapsed) {
+    const data = wave(Buffer.alloc(32000 * seconds, 8), 16000);
+    const signal = new AbortController().signal;
+    return transcribe(
+      data,
+      async (_, { body }) => {
+        sizes.push(body.get("audio_ctx"));
+        assert.deepEqual(
+          Buffer.from(await body.get("file").arrayBuffer()),
+          Buffer.from(data.split(",")[1], "base64"),
+        );
+        now += elapsed;
+        return ok({ text: "Scroll down." });
+      },
+      signal,
+      "en",
+    );
+  }
+  await speak(2, 8000);
+  await speak(12, 9000);
+  await speak(25, 90);
+  await speak(2, 90);
+  usePackagedWhisper(null);
+  await speak(2, 90);
+  assert.deepEqual(sizes, ["1024", "1112", null, null, null]);
+});
+
+test("a timeout changes only the next request on the same server and never resends audio", async (t) => {
+  t.after(() => usePackagedWhisper(null));
+  const { wave } = require("../app/speech");
+  const data = wave(Buffer.alloc(64000, 8), 16000);
+  const { server } = fixture();
+  t.after(() => server.close());
+  usePackagedWhisper(server);
+  const sizes = [];
+  for (const failure of ["AbortError", "TimeoutError"]) {
+    await assert.rejects(
+      transcribe(
+        data,
+        async (_, { body }) => {
+          sizes.push(body.get("audio_ctx"));
+          throw new DOMException("cancelled", failure);
+        },
+        new AbortController().signal,
+        "en",
+      ),
+    );
+  }
+  const read = async (_, { body }) => {
+    sizes.push(body.get("audio_ctx"));
+    return ok({ text: "Stop." });
+  };
+  await transcribe(data, read, new AbortController().signal, "en");
+  const other = fixture().server;
+  t.after(() => other.close());
+  usePackagedWhisper(other);
+  await transcribe(data, read, new AbortController().signal, "en");
+  assert.deepEqual(sizes, [null, null, "1024", null]);
 });

@@ -58,13 +58,24 @@ function alignWindowsPointer(target, current, screen, move, mode) {
   throw Error("Paused · The pointer moved off target");
 }
 
-// A Windows IME or media driver can leave Hangul/Kana or Play/Pause
-// reported down indefinitely. Only discount a state that predates the
-// request. The first release or fresh press ends the exception.
+// Held down, these neither type, move nor change what another key does: locks,
+// input method keys, F13 to F24, controller navigation, browser, volume, media
+// and app keys, and codes without a meaning.
+const idleKeys = [
+  ...[0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1c, 0x1d, 0x1e, 0x1f],
+  ...[0x29, 0x2a, 0x2b, 0x2c, 0x2f, 0x5e, 0x5f],
+  ...Array.from({ length: 0xa0 - 0x7c }, (_, i) => 0x7c + i),
+  ...Array.from({ length: 0xba - 0xa6 }, (_, i) => 0xa6 + i),
+];
+// An input method, a media driver or a macro pad can leave one of them reported
+// down indefinitely. Only discount a state that predates the request. The first
+// release or fresh press ends the exception.
 function windowsKeyboard(read) {
   const latched = new Set();
+  let before = new Set();
   function held(key) {
     const state = read(key);
+    if (state >= 0) before.delete(key);
     if (!latched.has(key)) return state;
     if (state < 0 && !(state & 1)) return 0;
     latched.delete(key);
@@ -72,8 +83,13 @@ function windowsKeyboard(read) {
   }
   held.begin = () => {
     latched.clear();
-    for (const key of [0x15, 0xb3]) if (read(key) < 0) latched.add(key);
+    before = new Set();
+    for (const key of idleKeys) if (read(key) < 0) latched.add(key);
+    for (const key of windowsKeys(held)) before.add(key);
   };
+  // Is another key still down from before the request? Then nobody pressed it
+  // to take over. It would still change what Opensky types, so the pause stays.
+  held.stuck = () => [...windowsKeys(held)].some((key) => before.has(key));
   return held;
 }
 
