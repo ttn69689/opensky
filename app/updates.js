@@ -122,6 +122,7 @@ class Updates {
     arch = process.arch,
     progress = () => {},
     offered = () => {},
+    renamed = () => {},
     installs = installsItself,
     engine = () => require("electron-updater").autoUpdater,
   }) {
@@ -138,6 +139,7 @@ class Updates {
       engine,
       progress,
       offered,
+      renamed,
       installs,
     });
     this.offer = null;
@@ -211,8 +213,9 @@ class Updates {
       if (!manual || !this.quiet) return;
       this.quiet = false;
       if (!this.getting) return this.progress(this.tr("Checking for updates…"));
+      const { percent } = this;
       this.report(0);
-      if (this.percent) this.report(this.percent);
+      if (percent) this.report(percent);
       return;
     }
     this.checking = true;
@@ -330,6 +333,9 @@ class Updates {
         if (typeof percent !== "number" || !Number.isFinite(percent)) return;
         this.report(Math.max(0, Math.min(100, Math.round(percent))));
       });
+      // The new AppImage has the new version in its name. This comes while
+      // Opensky quits, and it may not open again by itself.
+      engine.on("appimage-filename-updated", (file) => this.renamed(file));
       // Squirrel can still reject the signature after quitAndInstall is called.
       engine.on("error", () => {
         if (!this.ready) return;

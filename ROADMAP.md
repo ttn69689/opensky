@@ -6,7 +6,11 @@ Until 31 December 2026, we’re focusing on fixing bugs instead of adding new fe
 
 The [latest release](https://github.com/saadkamal/opensky/releases/latest) tells you what you can download. A change merged into `main` can still be waiting for a release. [Join the discussion about priorities](https://github.com/saadkamal/opensky/discussions/296) or read the [original roadmap conversation](https://github.com/saadkamal/opensky/issues/144).
 
-## Now · 0.9.10 and reliability
+## Now · 0.9.12 and reliability
+
+[Opensky 0.9.12](https://github.com/saadkamal/opensky/releases/tag/v0.9.12) scrolls again on Macs with Apple silicon, and asks “Did that work?” far less often after a scroll, a click or typing. On Windows, one scroll no longer goes twice as far, line breaks arrive in browsers, and apps recognize shortcuts and Return. Downloads and connections work on slow or dropping internet connections and behind antivirus programs that check secure connections.
+
+[Opensky 0.9.11](https://github.com/saadkamal/opensky/releases/tag/v0.9.11) keeps going when something on the screen changes while the AI is thinking, and clicks and types on pages that never stand still, such as a browser game or a page with a video. On Linux it types into a box that was already selected. A click on the microphone no longer gets lost, and “click three dots” does what it says.
 
 [Opensky 0.9.10](https://github.com/saadkamal/opensky/releases/tag/v0.9.10) works on the screen you’re using when you have several (Mac, Windows and X11), and a fan or a hum no longer keeps a spoken request from ending. Moving the mouse on Linux doesn’t stop your request any more. On Windows, Opensky reads buttons with its own signed program instead of PowerShell, which some antivirus programs stop. Hyprland and GNOME pause far less often by mistake.
 

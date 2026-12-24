@@ -20,6 +20,8 @@ const {
   systemPreferences,
 } = require("electron");
 const { setTimeout: wait } = require("node:timers/promises");
+const { getDefaultAutoSelectFamilyAttemptTimeout } = require("node:net");
+const { getCACertificates } = require("node:tls");
 const assert = require("node:assert/strict");
 const { twoScreens } = require("./screen-fixture");
 const { translate } = require("../app/i18n");
@@ -178,8 +180,8 @@ assert.equal(process.env.OPENSKY_CUSTOM_API_KEY, undefined);
 app
   .whenReady()
   .then(async () => {
-    const until = async (test, what) => {
-      for (let i = 0; i < 200; i++) {
+    const until = async (test, what, seconds = 5) => {
+      for (let i = 0; i < seconds * 40; i++) {
         if (await test()) return;
         await wait(25);
       }
@@ -192,9 +194,16 @@ app
       );
       return bar;
     }, "the bar");
+    // On a slow line, a server can take this long to answer.
+    assert(getDefaultAutoSelectFamilyAttemptTimeout() >= 1000);
+    // Antivirus programs sign connections with a certificate of their own.
+    const trusted = new Set(getCACertificates("default"));
+    assert(getCACertificates("system").every((one) => trusted.has(one)));
     const run = (code) => bar.webContents.executeJavaScript(code, true);
     const check = async (code) => {
-      for (let i = 0; i < 160; i++) {
+      // The first question of a busy hosted Mac took longer than 4 seconds.
+      const until = performance.now() + 15000;
+      while (performance.now() < until) {
         if (await run(code)) return;
         await wait(25);
       }
@@ -621,7 +630,9 @@ app
       BrowserWindow.getAllWindows().find((w) =>
         w.webContents.getURL().endsWith("setup.html"),
       );
-    await until(() => setupWindow()?.isVisible(), "setup for another AI");
+    // A hosted Mac can take many seconds to start another window, as in
+    // smoke-setup.js. One that never opens still fails.
+    await until(() => setupWindow()?.isVisible(), "setup for another AI", 30);
     const setup = (code) =>
       setupWindow().webContents.executeJavaScript(code, true);
     await until(() => setup('step === "key" && single'), "the key screen");
@@ -708,7 +719,7 @@ app
       const openServer = async () => {
         await open("switch");
         await run(row("Your own server") + ".click()");
-        await until(() => setupWindow()?.isVisible(), "setup for a server");
+        await until(() => setupWindow()?.isVisible(), "setup for a server", 30);
         await until(() => setup('step === "server"'), "the server screen");
       };
       try {

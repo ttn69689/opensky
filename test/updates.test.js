@@ -290,6 +290,35 @@ test("Check now joins a download that already started", async () => {
   await check;
   assert.deepEqual(events, [address, "Restart", "stop", "install"]);
 });
+test("Check now preserves progress when joining an in-progress download", async () => {
+  const shown = [];
+  const file = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let onProgress;
+  const { client, events, engine } = await daily([true], {
+    progress: (text, percent) => shown.push([text, percent]),
+  });
+  engine.on = (event, listener) => {
+    if (event === "download-progress") onProgress = listener;
+  };
+  engine.downloadUpdate = () => {
+    started.resolve();
+    return file.promise;
+  };
+  const check = client.check(false);
+  await started.promise;
+  onProgress({ percent: 65 });
+  shown.length = 0;
+  await client.check();
+  assert.equal(client.percent, 65);
+  assert.deepEqual(shown, [
+    ["Getting Opensky 0.10.1", 0],
+    ["Getting Opensky 0.10.1", 65],
+  ]);
+  file.resolve();
+  await check;
+  assert.deepEqual(events, [address, "Restart", "stop", "install"]);
+});
 test("a rejected update takes its offer back", async () => {
   let fail;
   const { client, engine, events, offers } = await daily();
@@ -303,6 +332,19 @@ test("a rejected update takes its offer back", async () => {
   assert.deepEqual(offers, ["0.10.1", undefined]);
   await client.restart();
   assert.deepEqual(events, [address, "download"]);
+});
+test("an update that gets a new file name on Linux says so", async () => {
+  const names = [];
+  let renamed;
+  const { client, engine } = await daily([], {
+    renamed: (file) => names.push(file),
+  });
+  engine.on = (event, listener) => {
+    if (event === "appimage-filename-updated") renamed = listener;
+  };
+  await client.check(false);
+  renamed("/apps/Opensky-0.10.1-linux-x64.AppImage");
+  assert.deepEqual(names, ["/apps/Opensky-0.10.1-linux-x64.AppImage"]);
 });
 test("turning it off during the check stops before the download", async () => {
   const { client, events, offers } = await daily([], {
