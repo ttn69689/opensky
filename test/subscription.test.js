@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { Subscription } = require("../app/codex");
+const { longPause } = require("../app/commands");
 const { Speech } = require("../app/speech");
 const { endpoint } = require("../app/local-services");
 const { setImmediate: tick } = require("node:timers/promises");
@@ -347,6 +348,31 @@ test("ChatGPT can inspect a region without input and acts on the new full frame"
   const [returned, image] = messages.at(-1).result.contentItems;
   assert.match(returned.text, /full screen/i);
   assert.equal(image.imageUrl, full);
+  assert.deepEqual(events, []);
+  bot.close();
+});
+
+test("ChatGPT can correct a close-up that isn’t possible once", async () => {
+  const full = screenshot("blue");
+  const region = { x: 300, y: 200, w: 150, h: 100 };
+  const zoom = { action: "zoom", ...region, effect: "none" };
+  const zooms = [];
+  const { bot, events } = client(Mock, {
+    frame: async () => full,
+    zoom: async (box) => {
+      zooms.push(box);
+      return { frame: full, image: screenshot("red"), region };
+    },
+  });
+  await bot.ask("Find the icon");
+  await bot.receive(desktopCall(1, { ...zoom, x: 900 }));
+  const { result } = bot.server.messages.at(-1);
+  assert.equal(result.success, false);
+  assert.match(result.contentItems[0].text, /Nothing ran.*at most 1000/);
+  assert.deepEqual(zooms, []);
+  await bot.receive(desktopCall(2, zoom));
+  assert.deepEqual(zooms, [region]);
+  await assert.rejects(bot.receive(desktopCall(3, zoom)), /Invalid region/);
   assert.deepEqual(events, []);
   bot.close();
 });
@@ -993,6 +1019,51 @@ test("a rejected ChatGPT copy cannot survive Stop or finish silently as Done", a
   );
   assert.deepEqual(events, ["frame", "frame"]);
 });
+test("an old Codex explains a model that ChatGPT refuses or it doesn't know", async () => {
+  const refusal =
+    '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-5.5\' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found","subreason":"model_not_in_accessible_catalog"}}';
+  const limit = "You’ve hit your usage limit.";
+  const needed = /This model needs a newer Codex/;
+  for (const [outdated, message, shown] of [
+    [true, refusal, needed],
+    [true, "The model requires a newer version of Codex.", needed],
+    // Anything else keeps its own reason, and so does a current Codex.
+    [true, limit, limit],
+    [false, refusal, refusal],
+  ]) {
+    const { bot } = client(
+      class extends Mock {
+        outdated = outdated;
+      },
+    );
+    await bot.ask("hello");
+    const failed = {
+      method: "turn/completed",
+      params: {
+        threadId: "test",
+        turn: { id: "turn", status: "failed", error: { message } },
+      },
+    };
+    await assert.rejects(bot.receive(failed), (error) => {
+      if (shown === needed) assert.match(error.message, needed);
+      else assert.equal(error.message, shown);
+      return true;
+    });
+  }
+  for (const [outdated, shown] of [
+    [true, needed],
+    [false, /Select an available ChatGPT vision model/],
+  ]) {
+    const { bot, events } = client(
+      class extends Mock {
+        outdated = outdated;
+      },
+      { model: "gpt-6.1-terra" },
+    );
+    await assert.rejects(bot.ready, shown);
+    assert.match(events.at(-1), shown);
+  }
+});
 test("a script that calls desktop passes the whole result on to ChatGPT", async () => {
   const { bot } = client();
   await bot.ask("play");
@@ -1109,4 +1180,20 @@ test("ChatGPT routes numbered Whisper commands locally", async () => {
   await bot.ask(null, "data:audio/wav;base64,AA==");
   assert.deepEqual(events, ["Local: Show numbers"]);
   assert(!bot.server.messages.some((m) => m.method === "turn/start"));
+});
+
+test("ChatGPT pauses after 20 rounds instead of calling it a failure", async () => {
+  const { bot, events } = client();
+  await bot.ask("play the game");
+  for (let id = 1; id <= 21; id++) {
+    const steps = [{ action: "click", effect: "none", x: id, y: 5 }];
+    const work = bot.receive({
+      ...tool,
+      id,
+      params: { ...tool.params, arguments: { steps } },
+    });
+    if (id <= 20) await work;
+    else await assert.rejects(work, { message: longPause });
+  }
+  assert.equal(events.filter(Array.isArray).length, 20);
 });

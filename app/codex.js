@@ -17,9 +17,12 @@ const {
   LocalCommands,
   InvalidPosition,
   InvalidEffect,
+  InvalidCloseup,
   UnsupportedCommand,
   usesReference,
   oneAtATime,
+  maxRounds,
+  longPause,
 } = require("./commands");
 const { View, desktopTool } = require("./zoom");
 const { complete } = require("./complete");
@@ -104,6 +107,19 @@ function command() {
   );
 }
 
+// OpenAI lists the oldest Codex that can use each model. GPT-6.3 Astra needs
+// this one, and every other model that Opensky suggests needs less. An older
+// Codex falls back on its built-in list, which can name retired models.
+const oldest = [0, 177];
+function tooOld(userAgent) {
+  const [, major, minor] = /^[^/]*\/(\d+)\.(\d+)/.exec(userAgent) || [];
+  return !!major && (major - oldest[0] || minor - oldest[1]) < 0;
+}
+const needsNewer =
+  "This model needs a newer Codex CLI. Update Codex and try again.";
+const refusedModel =
+  /model_not_found|not supported when using Codex|newer version of Codex/i;
+
 class Server {
   constructor() {
     const [program, args] = command();
@@ -181,8 +197,8 @@ class Server {
       this.send({ id, method, params });
     });
   }
-  async account() {
-    await this.request("initialize", {
+  async open() {
+    const about = await this.request("initialize", {
       clientInfo: {
         name: "opensky",
         title: "Opensky",
@@ -190,7 +206,11 @@ class Server {
       },
       capabilities: { experimentalApi: true },
     });
+    this.outdated = tooOld(about?.userAgent);
     this.send({ method: "initialized", params: {} });
+  }
+  async account() {
+    await this.open();
     const res = await this.request("account/read", {
       refreshToken: false,
     });
@@ -204,6 +224,20 @@ class Server {
     this.child.stdin.end();
     this.child.kill();
     if (message) this.onError?.(message);
+  }
+}
+
+// Whether the Codex on this computer starts, and whether it's too old.
+async function inspect() {
+  let server;
+  try {
+    server = new Server();
+    await server.open();
+    return { works: true, outdated: server.outdated };
+  } catch {
+    return { works: false, outdated: false };
+  } finally {
+    server?.close();
   }
 }
 
@@ -226,7 +260,8 @@ function correction(steps, error, { view, rounds }) {
   if (Array.isArray(steps) && steps.length > maxSteps)
     return `Send at most ${maxSteps} actions including waits, then inspect the screen before continuing.`;
   if (!view.region && error instanceof InvalidPosition) return error.hint;
-  if (error instanceof InvalidEffect) return error.hint;
+  if (error instanceof InvalidEffect || error instanceof InvalidCloseup)
+    return error.hint;
   if (rounds === 1 && error instanceof UnsupportedCommand)
     return error.message + ". " + error.hint;
 }
@@ -300,7 +335,11 @@ class Subscription {
       ? models.find((m) => m.id === this.model)
       : models[0];
     if (!model)
-      throw Error("Select an available ChatGPT vision model in Settings.");
+      throw Error(
+        this.server.outdated
+          ? needsNewer
+          : "Select an available ChatGPT vision model in Settings.",
+      );
     this.hasAudio = model.audio;
     // Recheck the live account catalog before requesting higher usage.
     this.tier = model.tiers.find((t) => t.id === this.speed)?.id;
@@ -466,8 +505,8 @@ class Subscription {
       if (id == null || active.seen?.has(id))
         throw Error("Paused · Duplicate tool request.");
       (active.seen ??= new Set()).add(id);
-      if (p.tool !== "desktop" || ++active.rounds > 20)
-        throw Error("Paused. Ask to continue.");
+      if (p.tool !== "desktop") throw Error("Paused. Ask to continue.");
+      if (++active.rounds > maxRounds) throw Error(longPause);
       // Another one is still running, or it was invalid and ends the request.
       if (active.pending) {
         this.server.send({
@@ -571,8 +610,14 @@ class Subscription {
       if (active.pending)
         throw Error("ChatGPT ended the turn during an action.");
       this.current = null;
-      if (p.turn?.status !== "completed")
-        throw Error(p.turn?.error?.message || "ChatGPT request interrupted.");
+      if (p.turn?.status !== "completed") {
+        const reason = p.turn?.error?.message || "ChatGPT request interrupted.";
+        throw Error(
+          this.server.outdated && refusedModel.test(reason)
+            ? needsNewer
+            : reason,
+        );
+      }
       if (active.replanned?.round === active.rounds && !active.reply.trim())
         throw active.replanned.error;
       this.done(active.reply || "Done");
@@ -608,4 +653,4 @@ class Subscription {
     }
   }
 }
-module.exports = { Subscription, Server, command };
+module.exports = { Subscription, Server, command, inspect };

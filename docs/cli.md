@@ -65,7 +65,7 @@ The app asks before a model-proposed click, typing, or a key that can change som
 
 The CLI asks on its controlling terminal, `/dev/tty`, and never reads the answer from stdin. It lists every step in the batch, including any text to type, and shows a four-digit code. Quoted text shows hidden characters as escapes. For example, a line separator appears as `\u2028` and a literal backslash before those letters appears as `\\u2028`. This changes only the preview.
 
-Type that code and press Enter to allow the batch. Any other answer cancels it and nothing is sent. A new code each time means keys typed earlier, by you or by the model, can't approve a later batch.
+Type that code and press Enter to allow the batch. Any other answer, or none within 24 seconds, cancels it and nothing is sent. A new code each time means keys typed earlier, by you or by the model, can't approve a later batch.
 
 Without a terminal, for example in CI, under a service manager or on Windows, a batch that needs approval is rejected and nothing is sent. Piping `yes` into the CLI doesn't approve anything. Screen questions, labels and other steps that need no approval still work, except that model typing and key presses always need a focused window that can be read, as described below.
 
@@ -81,6 +81,16 @@ Answering in the terminal moves focus there, and the terminal may cover the targ
 A click or an opened app can move focus or change the screen. If a later key, click or scroll no longer matches what was recorded, the batch stops before that step, and the CLI records the new target and asks about the remaining steps. Answering that prompt works the same way. Before any click or open, a mismatch stops the batch with nothing more sent.
 
 The window you want typed into can't be the terminal running the CLI. If the window that had focus before the prompt still has it when you answer, the typing would go to the CLI's own input, so the batch is rejected and nothing is sent. Run the CLI in one window and work in another.
+
+### Over SSH
+
+You can run the CLI on a Linux computer from another one over SSH and answer there. Set `DISPLAY` to the desktop it should control, for example `DISPLAY=:0`. Since you answer on another computer, the window in front stays where it is, and approved typing goes there.
+
+Nothing is typed if the CLI can’t tell that your terminal is on another computer:
+
+- With `tmux`, `screen` or `sudo` between SSH and the CLI, because that terminal could be shown anywhere.
+- With X11 forwarding, or if you connect from the computer to itself.
+- If the window in front can show a terminal itself, for example xterm or VS Code, or doesn’t say which program it belongs to.
 
 Screenshots must match exactly. A hover highlight or an animation near the target can keep them from matching until the wait runs out. Then nothing is sent, and you can ask again. A blinking caret usually matches again within the wait. To avoid this, answer the prompt with the keyboard and leave the mouse where it is.
 

@@ -57,7 +57,8 @@ Four ways in. All of them end with a model already chosen. People can press back
 | Person | Opensky | Screen |
 | --- | --- | --- |
 | Chooses it | Installs OpenAI’s connector, then opens the browser | `chatgpt` |
-| Approves in the browser | Comes back to the front, picks the best model on their plan | `chatgpt-done` |
+| Approves in the browser | Comes back to the front, picks the best model on their plan and waits | `chatgpt-done` |
+| Presses **Use ChatGPT** | Connects the chosen model and continues setup or returns to Settings | `chatgpt-done` |
 | Closes the browser tab or presses Cancel | Says nothing changed. **Try again** or **Choose another way** | `off-signin` |
 
 **On this computer**
@@ -265,7 +266,9 @@ Each of these says what happened, what still works and the next step. None of th
 | The service refused the key | **Paste a new key** | `off-key` |
 | The plan’s limit was reached | **Use another AI** | `off-limit` |
 | ChatGPT signed them out | **Sign in** | `off-signed-out` |
+| Their own Codex is too old for ChatGPT’s models | **Add it** gets Opensky’s own copy and keeps theirs | `off-old-connector` |
 | Their server stopped answering | **Try again** or **Use another AI** | `off-server` |
+| The AI sent something Opensky can’t use | **Try again** or **Use another AI** | `off-answer` |
 | Opensky couldn’t confirm an action | Gives help for the last step. **Look again** checks a model result without sending input. Local commands only offer dismissal | `off-unsure` |
 | Windows protects the window | They do one step, then **Carry on** | `off-protected` |
 

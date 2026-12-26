@@ -4,6 +4,7 @@ const { homedir } = require("node:os");
 const { gnome, isGnomeWayland } = require("./gnome");
 const { normalizeShortcut } = require("./commands");
 const { waylandCommands, scrollSteps } = require("./wayland");
+const { spareKeys } = require("./x11-keys");
 
 function run(file, args, stdin, signal) {
   signal?.throwIfAborted();
@@ -185,7 +186,7 @@ if at and now and at.x >= now.at.x and at.y >= now.at.y
   hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y }))
 end`;
 
-function linux(env = process.env, exec = run) {
+function linux(env = process.env, exec = run, keys = spareKeys({ env })) {
   if (isGnomeWayland(env)) {
     const driver = gnome();
     return {
@@ -205,8 +206,10 @@ function linux(env = process.env, exec = run) {
     !env.WAYLAND_DISPLAY &&
     (!env.XDG_SESSION_TYPE || env.XDG_SESSION_TYPE === "x11"),
   );
+  // KDE Plasma, COSMIC and others on Wayland.
+  const unsupported = !hypr && Boolean(env.WAYLAND_DISPLAY);
   function supported() {
-    if (!hypr && env.WAYLAND_DISPLAY)
+    if (unsupported)
       throw Error("Input requires GNOME, Hyprland or an X11 session.");
   }
   async function dispatch(expr, ...options) {
@@ -341,6 +344,7 @@ function linux(env = process.env, exec = run) {
   return {
     hypr,
     x11,
+    unsupported,
     wayland: waylandCommands(env, exec),
     launch: (name) => launch(name, desktopApps(env)),
     typing: () => false,
@@ -472,6 +476,8 @@ function linux(env = process.env, exec = run) {
         throw error;
       }
     },
+    // Characters that aren't on the keyboard get their keys in one go.
+    ...(x11 && { letters: (text) => keys(text) }),
     async type(text, signal, expected, check) {
       supported();
       signal?.throwIfAborted();
@@ -495,14 +501,16 @@ function linux(env = process.env, exec = run) {
         signal?.throwIfAborted();
         await exec("wtype", ["-"], text, signal);
       } else {
-        // xdotool temporarily maps characters outside the keyboard layout.
-        // Give the receiving app time to read the key before it is unmapped.
-        await exec(
-          "xdotool",
-          ["type", "--clearmodifiers", "--delay", "12", "--file", "-"],
-          text,
-          signal,
-        );
+        await keys(text, async (waited) => {
+          if (waited) await check?.();
+          signal?.throwIfAborted();
+          await exec(
+            "xdotool",
+            ["type", "--clearmodifiers", "--delay", "12", "--file", "-"],
+            text,
+            signal,
+          );
+        });
       }
     },
   };

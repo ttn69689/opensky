@@ -36,8 +36,13 @@ public sealed class Place {
   public string id;
   public double x, y, width, height;
 
+  // An app can say anything about its own controls, also that one is nowhere.
+  // JSON has no word for that, and a pixel that far away doesn't exist.
+  static bool Real(double value) { return Math.Abs(value) <= 1000000; }
+
   public static Place From(Rect box) {
-    return box.IsEmpty || box.Width < 1 || box.Height < 1 ? null :
+    return !Real(box.X) || !Real(box.Y) || !Real(box.Width) || !Real(box.Height) ||
+      box.Width < 1 || box.Height < 1 ? null :
       new Place { x = box.X, y = box.Y, width = box.Width, height = box.Height };
   }
 }
@@ -53,7 +58,6 @@ public sealed class ActiveWindow {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
-  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out WindowRect rect);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(
     IntPtr window, int attribute, out WindowRect rect, int size);
@@ -116,6 +120,9 @@ public sealed class ActiveWindow {
     cache.Add(AutomationElement.IsEnabledProperty);
     cache.Add(AutomationElement.BoundingRectangleProperty);
     cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
+    cache.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+    cache.Add(AutomationElement.IsInvokePatternAvailableProperty);
+    cache.Add(AutomationElement.NativeWindowHandleProperty);
   }
 
   public bool Active() {
@@ -149,10 +156,11 @@ public sealed class ActiveWindow {
     } catch (Exception) {
       info.field = null;
     }
-    // GetWindowRect includes invisible resize borders on maximized windows.
-    // DWM reports the visible frame in the same physical screen coordinates.
+    // GetWindowRect includes the invisible borders that resize a window. A
+    // picture of it doesn't. DWM reports the frame that people see, in the same
+    // physical screen coordinates.
     WindowRect outer, visible;
-    if (IsZoomed(view.handle) && GetWindowRect(view.handle, out outer) &&
+    if (GetWindowRect(view.handle, out outer) &&
         DwmGetWindowAttribute(view.handle, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */,
           out visible, Marshal.SizeOf(typeof(WindowRect))) == 0) {
       info.outer = outer.Box();
@@ -166,7 +174,13 @@ public sealed class ActiveWindow {
     var type = info.ControlType;
     return info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsPassword && !info.IsOffscreen &&
       type != ControlType.Edit && type != ControlType.ComboBox && type != ControlType.Spinner &&
-      type != ControlType.Window;
+      (type != ControlType.Window || Inner(info.NativeWindowHandle));
+  }
+
+  // Settings, Calculator and other Store apps draw everything in a window inside
+  // of the one in front. A dialog has its own, and is only read once it's in front.
+  bool Inner(int native) {
+    return native == 0 || GetAncestor(new IntPtr(native), 2 /* GA_ROOT */) == handle;
   }
 
   static string Role(ControlType type) {
@@ -176,6 +190,7 @@ public sealed class ActiveWindow {
     if (type == ControlType.TabItem) return "tab";
     if (type == ControlType.RadioButton) return "radio";
     if (type == ControlType.MenuItem) return "menuitem";
+    if (type == ControlType.ListItem || type == ControlType.TreeItem) return "listitem";
     return null;
   }
 
@@ -183,11 +198,13 @@ public sealed class ActiveWindow {
     var hwnd = WindowFromPoint(new Pixel { x = x, y = y });
     if (hwnd == IntPtr.Zero || GetAncestor(hwnd, 2 /* GA_ROOT */) != handle) return null;
     var element = AutomationElement.FromPoint(new Point(x, y));
-    // A button's caption or icon can be the deepest element at its center.
+    // A button's caption or icon can be the deepest element at its center. In a
+    // list it can be a group of them, or a detail such as the date of a file.
     for (int i = 0; i < 4 && element != null; i++) {
       if (expected != null && Automation.Compare(element, expected)) return element;
       var type = element.Current.ControlType;
-      if (type != ControlType.Text && type != ControlType.Image) return element;
+      if (type != ControlType.Text && type != ControlType.Image &&
+          type != ControlType.Group && type != ControlType.Edit) return element;
       element = walker.GetParent(element);
     }
     return null;
@@ -216,10 +233,15 @@ public sealed class ActiveWindow {
   ControlInfo Read(AutomationElement element) {
     var info = element.Cached;
     string role = Role(info.ControlType);
-    var box = info.BoundingRectangle;
-    if (role == null || box.IsEmpty || box.Width < 1 || box.Height < 1) return null;
-    int x = checked((int)Math.Floor(box.X + box.Width / 2));
-    int y = checked((int)Math.Floor(box.Y + box.Height / 2));
+    var box = Place.From(info.BoundingRectangle);
+    if (role == null || box == null) return null;
+    // A bullet point on a web page is a list item too, but there's nothing to choose.
+    if (role == "listitem" &&
+        !(bool)element.GetCachedPropertyValue(AutomationElement.IsSelectionItemPatternAvailableProperty) &&
+        !(bool)element.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty))
+      return null;
+    int x = (int)Math.Floor(box.x + box.width / 2);
+    int y = (int)Math.Floor(box.y + box.height / 2);
     var hit = Hit(x, y, element);
     if (hit == null || !Automation.Compare(element, hit)) return null;
     if (role == "button" && (bool)element.GetCachedPropertyValue(AutomationElement.IsTogglePatternAvailableProperty))
@@ -230,8 +252,19 @@ public sealed class ActiveWindow {
     return new ControlInfo {
       id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
       state = State(element, role),
-      x = box.X, y = box.Y, width = box.Width, height = box.Height
+      x = box.x, y = box.y, width = box.width, height = box.height
     };
+  }
+
+  // Apps change while they're being read. A control that has just gone must not
+  // hide the rest. Without it, a name can't be shown to be the only one.
+  T Try<T>(Func<T> read, bool named) where T : class {
+    try {
+      return read();
+    } catch (Exception) {
+      if (named) truncated = true;
+      return null;
+    }
   }
 
   bool Done(bool named) {
@@ -247,17 +280,17 @@ public sealed class ActiveWindow {
 
   void Visit(AutomationElement parent, int depth, bool named) {
     if (Done(named) || (!named && depth >= 32)) return;
-    var node = walker.GetFirstChild(parent, cache);
+    var node = Try(() => walker.GetFirstChild(parent, cache), named);
     if (depth >= 32 && node != null) { truncated = true; return; }
     while (node != null && !Done(named)) {
       remaining--;
-      if (Allowed(node)) {
-        var row = Read(node);
-        if (row != null) controls.Add(row);
-        Visit(node, depth + 1, named);
-      }
+      var here = node;
+      bool allowed = false;
+      var row = Try(() => (allowed = Allowed(here)) ? Read(here) : null, named);
+      if (row != null) controls.Add(row);
+      if (allowed) Visit(here, depth + 1, named);
       if (Done(named)) return;
-      node = walker.GetNextSibling(node, cache);
+      node = Try(() => walker.GetNextSibling(here, cache), named);
     }
   }
 

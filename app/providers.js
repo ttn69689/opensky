@@ -74,6 +74,9 @@ const liveModels = {
   gemini: ["gemini-4-live", "gemini-3.8-live"],
   routerlive: ["google/gemini-3.8-live"],
 };
+// Button names make Gemini Live click worse. Where several buttons share a
+// name, it often picks the wrong one. MiniCPM can't click at all.
+const sharesNames = (id) => id !== "gemini" && id !== "minicpm";
 const defaults = {
   openai: "gpt-6.1-terra",
   google: "gemini-4-neon",
@@ -120,13 +123,23 @@ function customEnvRoot(env) {
     return "";
   }
 }
+// A key set on the computer comes before a saved one, unless somebody entered
+// theirs while it was set. Two ways to use one service still share that choice.
 function activeVariable(id, config, env) {
   if (
     id === "custom" &&
     (!config.customBaseUrl || config.customBaseUrl !== customEnvRoot(env))
   )
     return null;
+  const slot = slots[id];
+  if (config[slot] && config.enteredKeys?.includes(slot)) return null;
   return env[variables[id]] ? variables[id] : null;
+}
+// Without the saved key, the one set on the computer counts again.
+function forgetKey(config, slot) {
+  const { [slot]: _, enteredKeys = [], ...next } = config;
+  const rest = enteredKeys.filter((name) => name !== slot);
+  return rest.length ? { ...next, enteredKeys: rest } : next;
 }
 function credentials(config, env = process.env) {
   const result = Object.fromEntries(
@@ -178,7 +191,7 @@ function saveConfig(config, prefs, storage, env = process.env) {
     !!config.provider &&
     (id !== config.provider ||
       (id === "custom" && customRoot !== config.customBaseUrl));
-  const next = {
+  let next = {
     ...config,
     provider: id,
     models: { ...config.models, [id]: model },
@@ -186,7 +199,7 @@ function saveConfig(config, prefs, storage, env = process.env) {
     reviewMode: reviewModes.includes(prefs.reviewMode)
       ? prefs.reviewMode
       : reviewLevel(config),
-    shareControls: id !== "minicpm" && prefs.shareControls === true,
+    shareControls: sharesNames(id) && prefs.shareControls === true,
     localVoice:
       id === "chatgpt" && typeof prefs.localVoice === "boolean"
         ? prefs.localVoice
@@ -210,17 +223,17 @@ function saveConfig(config, prefs, storage, env = process.env) {
   if (id === "custom") {
     next.customBaseUrl = customRoot;
     if (config.customBaseUrl !== next.customBaseUrl) {
-      delete next[slots.custom];
+      next = forgetKey(next, slots.custom);
       if (config.customBaseUrl) next.shareControls = false;
       if (config.customBaseUrl) next.autoListen = false;
     }
   }
   if (slots[id]) {
     const slot = slots[id];
-    if (remove) delete next[slot];
+    if (remove) next = forgetKey(next, slot);
     if (key) {
-      if (activeVariable(id, next, env))
-        throw Error("The environment key is active.");
+      // Someone who enters a key wants that one, whatever is set already.
+      const replaces = activeVariable(id, next, env);
       if (
         id !== "trustedrouter" &&
         id !== "custom" &&
@@ -262,6 +275,7 @@ function saveConfig(config, prefs, storage, env = process.env) {
         );
       const secret = id === "custom" ? next.customBaseUrl + "\n" + key : key;
       next[slot] = storage.encryptString(secret).toString("base64");
+      if (replaces) next.enteredKeys = [...(next.enteredKeys ?? []), slot];
     }
     if (id !== "custom" && !env[variables[id]] && !next[slot] && !remove)
       throw Error("Enter your " + names[id] + " API key.");
@@ -324,11 +338,13 @@ module.exports = {
   credentials,
   readKey,
   saveConfig,
+  forgetKey,
   validModel,
   hasCapability,
   codexModels,
   routerModels,
   liveModels,
+  sharesNames,
   defaults,
   slots,
   reviewModes,

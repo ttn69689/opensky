@@ -53,7 +53,7 @@ Only connect to a server you trust to see your screen and suggest desktop action
 
  Opensky rejects redirects, credentials in the URL, query strings and fragments. The URL is stored in plain text, so keep secrets out of the path too.
 
-Enter a key when you connect your server, if it needs one, or set both `OPENSKY_CUSTOM_BASE_URL` and `OPENSKY_CUSTOM_API_KEY` before starting Opensky. The environment key takes precedence only at the matching API root. Opensky never borrows a key from another provider. Changing the host, port, scheme or path clears the previous saved key and turns off automatic listening. A trailing slash makes no difference.
+Enter a key when you connect your server, if it needs one, or set both `OPENSKY_CUSTOM_BASE_URL` and `OPENSKY_CUSTOM_API_KEY` before starting Opensky. The environment key takes precedence only at the matching API root, until you enter a key for that address. Opensky never borrows a key from another provider. Changing the host, port, scheme or path clears the previous saved key and turns off automatic listening. A trailing slash makes no difference.
 
 ### Local connections
 
@@ -63,7 +63,7 @@ Use [trusted local servers](docs/local.md). Disable Ollama cloud features and St
 
 ### Secure connections
 
-Opensky trusts the certificates in Electron’s built-in list and the ones your system trusts, like your browser does. Some antivirus programs and company networks check secure connections with a certificate they added to your computer. Without it, downloads and cloud connections would fail there. Whoever runs such a check can read what Opensky sends and receives, including keys and screenshots, just as they can in your browser. Opensky never adds a certificate to your system or turns the check off. A connection that neither list vouches for fails.
+Opensky trusts the certificates in Electron’s built-in list and the ones your system trusts, like your browser does. The CLI uses Node’s list and your system’s. Some antivirus programs and company networks check secure connections with a certificate they added to your computer. Without it, downloads and cloud connections would fail there. Whoever runs such a check can read what Opensky sends and receives, including keys and screenshots, just as they can in your browser. Opensky never adds a certificate to your system or turns the check off. A connection that neither list vouches for fails.
 
 If your system is set to use a proxy, Opensky’s downloads and online connections go through it, and so do those of the Codex program that it starts for ChatGPT. A proxy sees which servers Opensky contacts, but not what’s sent, unless it also checks secure connections as described above. Opensky asks the system which way to go and tells it only the server, not the whole address. Only encrypted connections use the proxy. Your own server on this computer is always reached directly, and so is one on your network without a secure connection, because a proxy could read those. Proxies that ask for a password or only support SOCKS aren’t supported yet.
 
@@ -97,9 +97,9 @@ The action binding stays in memory. A new observation, a cancelled request or a 
 
 Workflows with explicit control states use versioned templates. Existing lists keep their literal labels. A missing or ambiguous state stops a required check. A failed check cannot undo steps already completed.
 
-Opensky can read names, roles, locations and local identifiers for supported controls in the foreground window. On Mac and Windows it can also check visible controls in a background window on the shared display during a request. These checks use macOS Accessibility, Windows UI Automation or Linux AT-SPI on X11. They exclude editable values and password fields. They run during requests, never as a continuous background scan. Opensky drops the map when you stop or finish a task.
+Opensky can read names, roles, locations and local identifiers for supported controls in the foreground window. On Mac and Windows it can also check visible controls in a background window on the shared display during a request. These checks use macOS Accessibility, Windows UI Automation or Linux AT-SPI on X11. They exclude editable values and password fields. On Windows they include the entries of a list, such as a page in Settings or a file in File Explorer. Those names are content, so they never decide whether Opensky asks. The checks run during requests, never as a continuous background scan. Opensky drops the map when you stop or finish a task.
 
-On a Mac, the local Accessibility worker gets the bounds of Opensky’s visible windows before each point check so it can skip its own windows. On Windows, the local helper can compare the outside and visible edges of a maximized window. These measurements stay on the computer and aren’t saved.
+On a Mac, the local Accessibility worker gets the bounds of Opensky’s visible windows before each point check so it can skip its own windows. Two of these workers start when the bar opens, and one of them only tells which window and box have the keyboard. Starting reads nothing. A worker that was asked something ends with its request, and Stop ends both. On Windows, the local helper can compare the outside and visible edges of the window in front. These measurements stay on the computer and aren’t saved.
 
 Pointing and workflow steps that name a control can search beyond the usual list. The search still has a time limit and visits at most 256 nodes on Mac and X11 or 512 on Windows. Reaching a limit with work left makes the local result unusable. Only the request to search further goes to the helper. Opensky matches the words locally.
 
@@ -113,13 +113,15 @@ A read-only copy of it starts when the bar opens. It answers keyboard focus ques
 
 If the Windows UI Automation helpers fail to start three times in a row, Opensky stops trying to launch them until the app restarts. A failed check doesn’t authorize input.
 
-With multiple Windows displays, the first action after the helper closes can wait up to 4.8 seconds for it to start. Its startup reply contains no window information. Opensky then asks for the current focus and checks the shared display. **Stop** cancels the wait. A timeout or an ambiguous window prevents input.
+With multiple Windows displays, the first action after the helper closes can wait up to 4.8 seconds for it to start. Its startup reply contains no window information. Opensky then asks for the current focus and checks the shared display. **One window only** waits in the same way when you open the bar, choose a window or send a request. **Stop** cancels the wait. A timeout or an ambiguous window prevents input.
 
 An explicit search by name on Windows can take longer than a quick scan. A separate read-only helper can stay ready during the task so each check sees a fresh list without starting the program again. It gets no search text. It stops on cancellation, at the end of the task or after 30 seconds without work. A timed-out or incomplete search never establishes that a name is unique.
 
 **Which screen is shared.** With several displays on Mac, Windows or X11, a request shares the one with the window you’re using when it starts, or the one with your pointer if no window is open. It stays there until the request ends, unless Opensky itself opens a window on another display. If it’s unclear which display the window is on, the current one stays selected. A live conversation follows the window you use between requests, so switching apps while listening can show your AI another entire display, including unrelated windows and notifications. Moving the pointer alone never changes what a live conversation shares.
 
 To limit pictures, recordings, live video and control checks to one display, choose it under **Settings → More → Screen to share until you quit**. The choice stays in memory. Changing it ends the session and discards outstanding capture requests. Focus and pointer movement never replace a chosen display. If it’s removed or cannot be identified, Opensky won’t substitute another one. An automatic switch discards the previous stream and control targets. A pending click or keypress cannot move to the new display.
+
+Windows can refuse live video of the screen to an app like Opensky even though its settings allow pictures, as Windows 11 26H2 does. Opensky then takes one picture of the same display each time it needs one, through Electron, and keeps it in memory like any other. It first reads the switches under **Screen capture and screen recording** in Windows Settings and the matching policy. If one says no, or Windows doesn’t say, Opensky takes no picture. [windows-capture.js](app/windows-capture.js) reads them and changes nothing.
 
 **One window only** is optional and off by default. Enabling it ends the current session. The app saves one boolean. The selected window, process identity, accessibility tokens and geometry stay in memory. To choose a window, focus it, open the bar with its shortcut and type `use this window`. Opensky requests only native window sources, without icons or thumbnails. It checks the foreground target on both sides of each capture and checks the video track type. Titles never select a source. A full-screen crop is never a substitute. Stop and quitting clear the grant. Disable the restriction explicitly in Settings to resume display sharing.
 
@@ -131,7 +133,7 @@ On Mac, a unique onscreen window must match the active process and accessibility
 
 For [numbered navigation](docs/commands.md#choose-a-control-by-number), Opensky holds the selected window's control references locally between commands for up to 20 seconds. The overlay receives only badge positions. A numbered click requires local review, including a screen preview, and consumes the list. Stop clears the list. Number commands recognized from typed input or local Whisper do not send the selection or preview to a model. This also applies when you retry a cancelled or expired selection.
 
-**Settings → More → Share button names** is off by default. Turning it on adds up to 48 control names, roles, center points and temporary references to supported model requests. Screen readers may see labels you can’t see in the app, including private text. Filtering can miss sensitive names. Treat the active connection and any upstream model provider as recipients. Changing the connection resets this option. The switch does not control text already visible in screenshots, audio, or previous requests.
+**Settings → More → Share button names** is off by default. Turning it on adds up to 48 control names, roles, center points and temporary references to supported model requests. On Windows that includes entries of a list, such as file names. Screen readers may see labels you can’t see in the app, including private text. Filtering can miss sensitive names. Treat the active connection and any upstream model provider as recipients. Changing the connection resets this option. Gemini Live from Google AI Studio and MiniCPM Live never receive the names, even if you turned this on in an earlier version. The switch does not control text already visible in screenshots, audio, or previous requests.
 
 Each list gets a new random prefix. The system’s window and control identifiers stay on your computer. Your AI can use one reference for a single click, subject to the usual approvals. Stop, a new view or using that view invalidates the list. Close-ups include no references. Opensky checks the exact control again before sending input. If it can’t confirm the target or activate a referenced button directly, it pauses without trying a coordinate click.
 
@@ -156,6 +158,8 @@ While voice is on, you can say **Allow** or the other button. Speech is recogniz
 Numbered selections and sensitive workflow steps ask at every level. Checks for target changes, your own input, repeated actions and cancellation also run at every level. Switching to another connection changes **Never** back to **Only when it matters**. Model replies and tool results can’t change this setting. Built-in commands that you say or type yourself run without a question.
 
 On Mac, Windows and X11, Opensky checks which window has keyboard focus before a typing or shortcut step and again before sending input. A missing or different window pauses the step, even if the screen looks the same. While the keyboard moves between two apps, Windows can name no window for a few milliseconds, or the taskbar. Opensky then looks again for up to 0.4 seconds and sends nothing meanwhile. A step that already has a window continues only in that one. The window identifier stays on your computer. A previous click can select a window for the next step. Focus can still change after a check, so stay at the keyboard.
+
+To type characters that aren’t on your keyboard on X11, Opensky connects to the X server on this computer and gives them unused keys of the current layout. It takes back only the keys that still hold its own characters. If it closes in that second, those unused keys keep their characters until you sign out. Without that connection, `xdotool` types them alone.
 
 On X11, Opensky checks keyboard focus before each character and after the last. A key already sent can still reach a newly focused window. The local AT-SPI check counts each control once and ignores inactive, stale or minimized controls. Conflicting focus reports or an incomplete search cause Opensky to compare the whole window or screen. No field contents are read.
 
@@ -202,7 +206,7 @@ On Mac and Windows, opening the bar turns on the microphone when speech is turne
 
 Both downloads start only when you choose that AI in setup. Opensky checks the size and a digest built into the app before using a file, resumes after a lost connection and deletes anything that doesn’t match.
 
-- **ChatGPT.** If Codex isn’t installed, Opensky downloads one pinned version from the npm registry. It checks the archive’s SHA-512 digest and extracts only Codex and its desktop tool host (`codex-code-mode-host`) to its data folder. It runs no install scripts. Choosing ChatGPT in setup can repair a missing helper. An existing complete CLI installation needs no download.
+- **ChatGPT.** If Codex isn’t installed, doesn’t start or is older than 0.177, Opensky downloads one pinned version from the npm registry. It checks the archive’s SHA-512 digest and extracts only Codex and its desktop tool host (`codex-code-mode-host`) to its data folder. It runs no install scripts. Choosing ChatGPT in setup can repair a missing helper. A current CLI installation needs no download, and Opensky never changes or removes yours.
 - **Private on this computer.** The Qwen3-VL 2B model, 1.9 GB, from a Hugging Face repository owned by Qwen.
 
 **An API key is checked before it’s saved.** Opensky makes one request to the service the key belongs to. For most services it reads the model or account information. TrustedRouter shows its models to anyone, so Opensky sends it the word “Hi” instead, which can cost a fraction of a cent. If you pick the service yourself because the key could belong to several, only that one receives it.
@@ -235,7 +239,7 @@ The updater checks the file against the SHA-512 digest in the release metadata. 
 
 ## Where keys and settings live
 
-- Opensky ships without provider keys. It encrypts saved keys with Electron’s `safeStorage`. On Linux, it won’t save a key if the only available backend is `basic_text`. You can also use [environment variables](README.md#choose-a-connection).
+- Opensky ships without provider keys. It encrypts saved keys with Electron’s `safeStorage`. On Linux, it won’t save a key if the only available backend is `basic_text`. You can also use [environment variables](README.md#choose-a-connection). A key you enter in Opensky while such a variable is set replaces it for that service. The preferences file remembers for which service, not which key.
 - On startup, Opensky keeps its provider credentials in the main process and removes variables ending in `_API_KEY` from the environment it passes to other apps. This leaves your shell unchanged. If an app needs its own key, launch it separately.
 - Both OpenRouter connections use the same key. Removing it affects both. TrustedRouter, Vercel AI Gateway, DeepSeek, Google and OpenAI each have their own key.
 - Opensky also stores how far you got in setup, your shortcut, where its icon appears and whether voice is on.

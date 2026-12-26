@@ -36,6 +36,19 @@ test("buttons that pay, send or delete ask, whatever the model says", () => {
     assert.equal(cost(click("none"), { item: item(name) }), kind, name);
 });
 
+test("the name of a file or a message in a list is not a command", () => {
+  for (const name of ["Send invoice.pdf", "Delete me later", "付款"]) {
+    const entry = { name, role: "listitem" };
+    // The same as for an entry that the app doesn't name.
+    for (const effect of ["none", "send", "delete", undefined]) {
+      const kind = cost(click(effect), { item: entry });
+      assert.equal(kind, cost(click(effect), {}));
+      assert.equal(needsHand(click(effect), kind, entry), true);
+    }
+    assert.equal(cost(click("none"), { item: entry }), null);
+  }
+});
+
 test("ordinary clicks and typing don’t ask", () => {
   for (const name of [
     "Search",
@@ -69,6 +82,18 @@ test("a model can add a question but never remove one", () => {
   // The more expensive of two readings wins.
   assert.equal(cost(click("send"), { item: item("Pay now") }), "pay");
   assert.equal(cost(click("made up"), { item: item("Continue") }), null);
+});
+
+test("the AI hears what every effect means, and what has none", () => {
+  const { effects } = require("../app/controls/cost");
+  const { tool } = require("../app/commands");
+  const { effect } = tool.parameters.properties.steps.items.properties;
+  assert.deepEqual(effect.enum, effects);
+  // Small models say that an ordinary click pays or agrees if only the costly
+  // effects have examples (#771).
+  const places = effects.map((name) => effect.description.indexOf(name + ": "));
+  assert.ok(places.every((place) => place > 0));
+  assert.equal(Math.min(...places), places[effects.indexOf("none")]);
 });
 
 test("anything Opensky can’t place asks first", () => {
@@ -175,6 +200,15 @@ test("Page Up and Page Down keep their two-word names in a question", () => {
   assert.equal(step.text, "ctrl+pagedown");
 });
 
+test("the Super key has the name each system uses in a question", () => {
+  const ask = (platform) =>
+    question({ step: press("meta+l"), kind: "unknown" }, tr, { platform })
+      .title;
+  assert.equal(ask("linux"), "Press Super + L?");
+  assert.equal(ask("win32"), "Press Win + L?");
+  assert.equal(ask("darwin"), "Press ⌘ L?");
+});
+
 test("hidden characters and line breaks in text are visible", () => {
   assert.equal(visible("a\nb"), "a↵\nb");
   assert.equal(visible("pay‮tam"), "pay[U+202E]tam");
@@ -186,7 +220,14 @@ test("only a whole “Allow” allows, and no is easy", () => {
   const words = { yes: "Allow", no: "Don’t send" };
   for (const text of ["Allow", "allow.", " ALLOW! "])
     assert.equal(spokenAnswer(text, words), true, text);
-  for (const text of ["Don’t send", "dont send", "No", "Stop.", "cancel"])
+  for (const text of [
+    "Don’t send",
+    "dont send",
+    "No",
+    "Stop.",
+    "¡Para!",
+    "停止",
+  ])
     assert.equal(spokenAnswer(text, words), false, text);
   for (const text of [
     "",

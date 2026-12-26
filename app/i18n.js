@@ -99,7 +99,7 @@ const korean = {
   "{done} of {total} MB": "{done} / {total}MB",
   "{done} of {total} GB": "{done} / {total}GB",
   Added: "추가됨",
-  "ChatGPT is connected": "ChatGPT가 연결되었습니다",
+  "ChatGPT is ready": "ChatGPT가 준비되었습니다",
   "Opensky picked {model}. You can change it in Settings.":
     "Opensky가 {model}을(를) 선택했습니다. 설정에서 바꿀 수 있습니다.",
   "Enough memory": "메모리 충분",
@@ -318,6 +318,13 @@ const korean = {
   "Windows blocked this step": "Windows에서 이 단계를 차단했습니다",
   "This can happen in apps running as administrator. Check the result and finish this step before you carry on.":
     "관리자 권한으로 실행 중인 앱에서 이런 일이 생길 수 있습니다. 결과를 확인하고 이 단계를 직접 마친 뒤 계속하세요.",
+  "ChatGPT needs a newer connector":
+    "ChatGPT에 최신 연결 프로그램이 필요합니다",
+  "The one on {computer} is too old for this model. Opensky adds its own and leaves yours as it is.":
+    "{computer}에 있는 프로그램은 이 모델을 쓰기에 너무 오래되었습니다. Opensky가 자체 프로그램을 추가하며 기존 프로그램은 그대로 둡니다.",
+  "Add it": "추가",
+  "This model needs a newer ChatGPT connector. Press Switch, then ChatGPT, and Opensky adds it.":
+    "이 모델에는 최신 ChatGPT 연결 프로그램이 필요합니다. ‘바꾸기’를 누르고 ChatGPT를 선택하면 Opensky가 추가합니다.",
   "ChatGPT needs you to sign in": "ChatGPT에 로그인해야 합니다",
   "Sign in to carry on. Your settings are still here.":
     "계속하려면 로그인하세요. 설정은 그대로 있습니다.",
@@ -333,6 +340,10 @@ const korean = {
   "Can’t reach {service}": "{service}에 연결할 수 없습니다",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "인터넷 연결을 확인하세요. “아래로 스크롤” 같은 빠른 명령은 계속 작동합니다.",
+  "The AI sent something Opensky can’t use. Try again, or use another AI.":
+    "AI가 보낸 내용을 Opensky가 사용할 수 없습니다. 다시 시도하거나 다른 AI를 사용하세요.",
+  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
+    "Opensky가 이 단계 중 하나를 할 수 없습니다. 다르게 말하거나 다른 AI를 사용하세요.",
   "Your server isn’t answering": "서버가 응답하지 않습니다",
   "Check that {service} is open on {computer}.":
     "{computer}에서 {service}이(가) 열려 있는지 확인하세요.",
@@ -764,6 +775,8 @@ const korean = {
   "{keys} allows. Esc cancels.": "{keys} 키로 허용하고 Esc 키로 취소합니다.",
   "Waiting for you": "응답을 기다리는 중",
   "Scroll to the end first": "먼저 끝까지 스크롤하세요",
+  "Scroll to the end first, or press {keys}":
+    "먼저 끝까지 스크롤하거나 {keys}을(를) 누르세요",
   "Starting voice…": "음성 인식 시작 중…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
@@ -779,6 +792,11 @@ const korean = {
     "scroll, screenshot, open 또는 label을 사용하세요.",
   "Paused · The target changed. Ask again.":
     "일시 중지 · 대상이 변경되었습니다. 다시 요청하세요.",
+  "Paused. Ask to continue.": "일시 중지됨. 계속하려면 요청하세요.",
+  "Paused a repeated action. Ask to continue.":
+    "반복되는 동작을 일시 중지했습니다. 계속하려면 요청하세요.",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "일시 중지 · 시간이 오래 걸리고 있습니다. 화면을 확인하고 잘 진행되고 있으면 계속하세요.",
   "Paused · GNOME couldn’t confirm your keyboard layout.":
     "일시 중지 · GNOME에서 키보드 배열을 확인할 수 없습니다.",
 
@@ -995,7 +1013,7 @@ const simplifiedChinese = {
   "{done} of {total} MB": "{done} / {total} MB",
   "{done} of {total} GB": "{done} / {total} GB",
   Added: "已添加",
-  "ChatGPT is connected": "ChatGPT 已连接",
+  "ChatGPT is ready": "ChatGPT 已就绪",
   "Opensky picked {model}. You can change it in Settings.":
     "Opensky 选择了 {model}。你可以在设置中更改。",
   "Enough memory": "内存充足",
@@ -1203,6 +1221,12 @@ const simplifiedChinese = {
   "Windows blocked this step": "Windows 阻止了这一步操作",
   "This can happen in apps running as administrator. Check the result and finish this step before you carry on.":
     "以管理员身份运行的应用可能会出现这种情况。请检查结果，手动完成这一步后再继续。",
+  "ChatGPT needs a newer connector": "ChatGPT 需要更新的连接器",
+  "The one on {computer} is too old for this model. Opensky adds its own and leaves yours as it is.":
+    "{computer}上的连接器太旧，无法使用此模型。Opensky 会添加自己的连接器，你原有的保持不变。",
+  "Add it": "添加",
+  "This model needs a newer ChatGPT connector. Press Switch, then ChatGPT, and Opensky adds it.":
+    "此模型需要更新的 ChatGPT 连接器。点击“切换”，再选择 ChatGPT，Opensky 就会添加。",
   "ChatGPT needs you to sign in": "ChatGPT 需要你登录",
   "Sign in to carry on. Your settings are still here.":
     "登录后即可继续。你的设置仍在。",
@@ -1218,6 +1242,10 @@ const simplifiedChinese = {
   "Can’t reach {service}": "无法连接 {service}",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "请检查网络连接。“向下滚动”等快捷指令仍然可用。",
+  "The AI sent something Opensky can’t use. Try again, or use another AI.":
+    "Opensky 无法使用 AI 发来的内容。请重试，或使用其他 AI。",
+  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
+    "Opensky 无法完成其中一个步骤。请换一种说法，或使用其他 AI。",
   "Your server isn’t answering": "你的服务器没有响应",
   "Check that {service} is open on {computer}.":
     "请检查 {service} 是否已在{computer}上打开。",
@@ -1624,6 +1652,7 @@ const simplifiedChinese = {
   "{keys} allows. Esc cancels.": "按 {keys} 允许，按 Esc 取消。",
   "Waiting for you": "等待你的回应",
   "Scroll to the end first": "请先滚动到末尾",
+  "Scroll to the end first, or press {keys}": "请先滚动到末尾，或按 {keys}",
   "Starting voice…": "正在启动语音识别…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
@@ -1637,6 +1666,11 @@ const simplifiedChinese = {
     "请使用 scroll、screenshot、open 或 label。",
   "Paused · The target changed. Ask again.":
     "已暂停 · 目标已改变，请重新发出指令。",
+  "Paused. Ask to continue.": "已暂停。如需继续，请告诉我。",
+  "Paused a repeated action. Ask to continue.":
+    "已暂停重复的操作。如需继续，请告诉我。",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "已暂停 · 这个任务用时较长。请查看屏幕，如果进展顺利，请选择“继续”。",
   "Paused · GNOME couldn’t confirm your keyboard layout.":
     "已暂停 · GNOME 无法确认当前的键盘布局。",
 
@@ -1805,7 +1839,6 @@ const simplifiedChinese = {
   "Unknown connection.": "未知的连接方式。",
   "Use a locally installed model.": "请使用本机已安装的模型。",
   "Select a supported Gemini Live model.": "请选择受支持的 Gemini Live 模型。",
-  "The environment key is active.": "正在使用环境变量中的密钥。",
   "Choose Vercel AI Gateway for this key.":
     "要使用此密钥，请选择 Vercel AI Gateway。",
 
@@ -1914,7 +1947,7 @@ const traditionalChinese = {
   "{done} of {total} MB": "{done} / {total} MB",
   "{done} of {total} GB": "{done} / {total} GB",
   Added: "已加入",
-  "ChatGPT is connected": "ChatGPT 已連接",
+  "ChatGPT is ready": "ChatGPT 已就緒",
   "Opensky picked {model}. You can change it in Settings.":
     "Opensky 選擇了 {model}。你可以在設定中更改。",
   "Enough memory": "記憶體充足",
@@ -2122,6 +2155,12 @@ const traditionalChinese = {
   "Windows blocked this step": "Windows 已阻止這一步操作",
   "This can happen in apps running as administrator. Check the result and finish this step before you carry on.":
     "以系統管理員身分執行的應用程式可能會遇到這種情況。請檢查結果，手動完成這一步後再繼續。",
+  "ChatGPT needs a newer connector": "ChatGPT 需要較新的連接器",
+  "The one on {computer} is too old for this model. Opensky adds its own and leaves yours as it is.":
+    "{computer}上的連接器太舊，無法使用此模型。Opensky 會加入自己的連接器，你原有的保持不變。",
+  "Add it": "加入",
+  "This model needs a newer ChatGPT connector. Press Switch, then ChatGPT, and Opensky adds it.":
+    "此模型需要較新的 ChatGPT 連接器。按一下「切換」，再選擇 ChatGPT，Opensky 就會加入。",
   "ChatGPT needs you to sign in": "ChatGPT 需要你登入",
   "Sign in to carry on. Your settings are still here.":
     "登入後即可繼續。你的設定仍在。",
@@ -2137,6 +2176,10 @@ const traditionalChinese = {
   "Can’t reach {service}": "無法連接 {service}",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "請檢查網路連線。「向下捲動」等快速指令仍然可用。",
+  "The AI sent something Opensky can’t use. Try again, or use another AI.":
+    "Opensky 無法使用 AI 傳來的內容。請再試一次，或使用其他 AI。",
+  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
+    "Opensky 無法完成其中一個步驟。請換個說法，或使用其他 AI。",
   "Your server isn’t answering": "你的伺服器沒有回應",
   "Check that {service} is open on {computer}.":
     "請檢查 {service} 是否已在{computer}上開啟。",
@@ -2544,6 +2587,7 @@ const traditionalChinese = {
   "{keys} allows. Esc cancels.": "按 {keys} 允許，按 Esc 取消。",
   "Waiting for you": "正在等你回應",
   "Scroll to the end first": "請先捲動到最後",
+  "Scroll to the end first, or press {keys}": "請先捲動到最後，或按 {keys}",
   "Starting voice…": "正在啟動語音辨識…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
@@ -2557,6 +2601,11 @@ const traditionalChinese = {
     "請使用 scroll、screenshot、open 或 label。",
   "Paused · The target changed. Ask again.":
     "已暫停 · 目標已變更，請重新發出指令。",
+  "Paused. Ask to continue.": "已暫停。如需繼續，請告訴我。",
+  "Paused a repeated action. Ask to continue.":
+    "已暫停重複的操作。如需繼續，請告訴我。",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "已暫停 · 這項工作需要較長時間。請查看螢幕，如果進展順利，請選擇「繼續」。",
   "Paused · GNOME couldn’t confirm your keyboard layout.":
     "已暫停 · GNOME 無法確認目前的鍵盤配置。",
 
@@ -2725,7 +2774,6 @@ const traditionalChinese = {
   "Unknown connection.": "未知的連線方式。",
   "Use a locally installed model.": "請使用本機已安裝的模型。",
   "Select a supported Gemini Live model.": "請選擇支援的 Gemini Live 模型。",
-  "The environment key is active.": "正在使用環境變數中的金鑰。",
   "Choose Vercel AI Gateway for this key.":
     "若要使用此金鑰，請選擇 Vercel AI Gateway。",
 
